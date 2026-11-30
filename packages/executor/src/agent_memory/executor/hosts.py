@@ -34,6 +34,7 @@ HOST_CLAUDE_CODE = "claude-code"
 HOST_CODEX = "codex"
 HOST_HERMES = "hermes"
 HOST_MUSE_CODE = "muse-code"
+HOST_ANTIGRAVITY = "antigravity"
 
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 BINARIES = {
@@ -41,6 +42,7 @@ BINARIES = {
     HOST_CODEX: ("codex", "gpt-5.6-sol"),
     HOST_HERMES: ("hermes", "google/gemini-3.7-flash"),
     HOST_MUSE_CODE: ("muse", ""),
+    HOST_ANTIGRAVITY: ("agy", "gemini-3.8-flash-low"),
 }
 MEM_TOOL_PATTERN = "Bash(mem:*)"
 CLAUDE_NATIVE_TOOLS = "Write,Edit,NotebookEdit,WebSearch,WebFetch,Task"
@@ -596,11 +598,75 @@ class MuseCodeDialect(Dialect):
             raise ValueError("Muse experiment workspace contains native .agents/memory")
 
 
+class AntigravityDialect(Dialect):
+    """Google Antigravity CLI (`agy -p`) running one fast headless text turn."""
+
+    prompt_on_stdin = False
+    supports_tools = False
+    tools_by_default = False
+
+    def command(
+        self,
+        spec,
+        *,
+        tools_enabled,
+        system_prompt,
+        max_turns,
+        store_root,
+        answer_file,
+        tool_pattern=MEM_TOOL_PATTERN,
+        workdir=None,
+    ):
+        command = [
+            spec.binary,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{max(10, int(spec.timeout_seconds))}s",
+        ]
+        if spec.model:
+            command += ["--model", spec.model]
+        command += ["-p", PROMPT_PLACEHOLDER]
+        return command
+
+    def stdin(self, prompt: str, system_prompt: str) -> str:
+        if system_prompt:
+            return f"{system_prompt}{PROMPT_SEPARATOR}{prompt}"
+        return prompt
+
+    def answer(self, stdout: str, answer_file: pathlib.Path) -> str:
+        parsed = _antigravity_result(stdout)
+        if parsed is not None:
+            response = parsed.get("response")
+            if isinstance(response, str):
+                return response.strip()
+        return stdout.strip()
+
+    def usage(self, stdout: str) -> HostUsage | None:
+        parsed = _antigravity_result(stdout)
+        if parsed is None:
+            return None
+        usage = parsed.get("usage")
+        if not isinstance(usage, dict):
+            return None
+        return HostUsage(
+            turns=_count(parsed.get("num_turns")) or 1,
+            input_tokens=_count(usage.get("input_tokens")),
+            cached_input_tokens=_count(usage.get("cache_read_tokens")),
+            output_tokens=_count(usage.get("output_tokens")),
+        )
+
+    def disables_native_memory(self, rendered_command: str) -> bool:
+        return "--disable-slash-commands" in rendered_command
+
+
 DIALECTS: dict[str, Dialect] = {
     HOST_CLAUDE_CODE: ClaudeCodeDialect(),
     HOST_CODEX: CodexDialect(),
     HOST_HERMES: HermesDialect(),
     HOST_MUSE_CODE: MuseCodeDialect(),
+    HOST_ANTIGRAVITY: AntigravityDialect(),
 }
 
 
@@ -1038,7 +1104,9 @@ class Host:
         for binary in (self.spec.binary, "mem"):
             found = shutil.which(binary)
             if found:
-                environment["PATH"] = f"{pathlib.Path(found).parent}:{environment.get('PATH', '')}"
+                environment["PATH"] = (
+                    f"{pathlib.Path(found).parent}{os.pathsep}{environment.get('PATH', '')}"
+                )
         if self.credentials is not None:
             environment.update(self.credentials.environment())
         return environment
@@ -1051,6 +1119,20 @@ def _claude_result(stdout: str) -> dict[str, object] | None:
         return None
     if isinstance(parsed, dict) and parsed.get("type") == CLAUDE_RESULT_TYPE:
         return parsed
+    return None
+
+
+def _antigravity_result(stdout: str) -> dict[str, object] | None:
+    for candidate in (stdout, *reversed(stdout.splitlines())):
+        stripped = candidate.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict) and "response" in parsed:
+            return parsed
     return None
 
 

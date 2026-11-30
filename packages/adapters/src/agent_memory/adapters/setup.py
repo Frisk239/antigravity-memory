@@ -23,6 +23,9 @@ HOST_FLAG = "--host"
 CLAUDE_SETTINGS = pathlib.Path("~/.claude/settings.json")
 CODEX_SETTINGS = pathlib.Path("~/.codex/hooks.json")
 MUSE_SETTINGS = pathlib.Path("muse/settings.json")
+ANTIGRAVITY_SETTINGS = pathlib.Path("~/.gemini/config/plugins/agent-memory/hooks.json")
+ANTIGRAVITY_HOOK_NAME = "agent-memory"
+ANTIGRAVITY_HOOK_TIMEOUT = 10
 HOOKS_KEY = "hooks"
 MATCHER_KEY = "matcher"
 ANY_MATCHER = "*"
@@ -33,8 +36,9 @@ SETTINGS_FOR = {
     moments.HOST_CLAUDE_CODE: CLAUDE_SETTINGS,
     moments.HOST_CODEX: CODEX_SETTINGS,
     moments.HOST_MUSE_CODE: MUSE_SETTINGS,
+    moments.HOST_ANTIGRAVITY: ANTIGRAVITY_SETTINGS,
 }
-ALIASES = {"muse": moments.HOST_MUSE_CODE}
+ALIASES = {"muse": moments.HOST_MUSE_CODE, "agy": moments.HOST_ANTIGRAVITY}
 MUSE_SCHEMA_VERSION = 1
 MUSE_DATA_HOME_FLAG = "--muse-data-home"
 MUSE_SETTINGS_FLAG = "--muse-settings"
@@ -45,6 +49,7 @@ BINARIES = {
     moments.HOST_CLAUDE_CODE: "claude",
     moments.HOST_CODEX: "codex",
     moments.HOST_MUSE_CODE: "muse",
+    moments.HOST_ANTIGRAVITY: "agy",
 }
 
 
@@ -109,6 +114,8 @@ def install(
     host = canonical_host(host)
     target = settings_path or default_settings_path(host)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if host == moments.HOST_ANTIGRAVITY:
+        return _install_antigravity(target, store_root, mcp=mcp)
     settings = _read_settings(target)
     if host == moments.HOST_MUSE_CODE:
         settings.setdefault("schema_version", MUSE_SCHEMA_VERSION)
@@ -269,6 +276,65 @@ def _install_external_mcp(
         raise ValidationError(
             [FieldError("mcp", detail[-1] if detail else "Codex MCP configuration failed")]
         )
+
+
+def _install_antigravity(
+    target: pathlib.Path,
+    store_root: pathlib.Path | None,
+    *,
+    mcp: bool = False,
+) -> pathlib.Path:
+    """Install agent-memory as a native Antigravity plugin (plugin.json + hooks.json + skill)."""
+    plugin_root = target.parent
+    plugin_root.mkdir(parents=True, exist_ok=True)
+    manifest_path = plugin_root / "plugin.json"
+    manifest = {
+        "name": ANTIGRAVITY_HOOK_NAME,
+        "displayName": "Agent Memory",
+        "version": "0.1.0",
+        "description": (
+            "Local-first Markdown long-term memory with background sleep-time Dream consolidation."
+        ),
+        "license": "MIT",
+    }
+    manifest_rendered = json.dumps(manifest, indent=SETTINGS_INDENT) + "\n"
+    if not manifest_path.exists() or manifest_path.read_text(encoding="utf-8") != manifest_rendered:
+        _atomic_write(manifest_path, manifest_rendered)
+
+    settings = _read_settings(target)
+    hook_cmd = hook_command(moments.HOST_ANTIGRAVITY, store_root, settings_path=target)
+    handler = {
+        "type": "command",
+        "command": hook_cmd,
+        "timeout": ANTIGRAVITY_HOOK_TIMEOUT,
+    }
+    named = settings.get(ANTIGRAVITY_HOOK_NAME)
+    if named is None:
+        named = {}
+    if not isinstance(named, dict):
+        raise ValidationError([FieldError(f"hooks.{ANTIGRAVITY_HOOK_NAME}", "must be an object")])
+    for event in moments.DIALECTS[moments.HOST_ANTIGRAVITY]:
+        entries = named.get(event, [])
+        if not isinstance(entries, list):
+            raise ValidationError(
+                [FieldError(f"hooks.{ANTIGRAVITY_HOOK_NAME}.{event}", "must be an array")]
+            )
+        kept = [existing for existing in entries if not _mentions_command(existing)]
+        named[event] = [*kept, handler]
+    settings[ANTIGRAVITY_HOOK_NAME] = named
+    rendered = json.dumps(settings, indent=SETTINGS_INDENT, sort_keys=True) + "\n"
+    if not target.exists() or target.read_text(encoding="utf-8") != rendered:
+        _atomic_write(target, rendered)
+
+    _install_skill(plugin_root / SKILL_PATH)
+    if mcp:
+        mcp_path = plugin_root / "mcp_config.json"
+        mcp_settings = _read_settings(mcp_path)
+        _merge_json_mcp(mcp_settings, moments.HOST_ANTIGRAVITY, store_root)
+        mcp_rendered = json.dumps(mcp_settings, indent=SETTINGS_INDENT, sort_keys=True) + "\n"
+        if not mcp_path.exists() or mcp_path.read_text(encoding="utf-8") != mcp_rendered:
+            _atomic_write(mcp_path, mcp_rendered)
+    return target
 
 
 def _muse_data_home(environment: dict[str, str] | None = None) -> pathlib.Path:

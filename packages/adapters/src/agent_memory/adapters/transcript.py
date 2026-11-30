@@ -17,6 +17,10 @@ def items(path: pathlib.Path, host: str = "") -> list[str]:
         from .muse_session import items as muse_items
 
         return muse_items(path)
+    if host == "antigravity":
+        from .antigravity_session import items as antigravity_items
+
+        return antigravity_items(path)
     if not path.exists():
         return []
     found: list[str] = []

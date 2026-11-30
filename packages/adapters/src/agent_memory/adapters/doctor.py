@@ -217,9 +217,20 @@ def _hook_checks(
     store_root: pathlib.Path,
     settings_path: pathlib.Path,
 ) -> list[Check]:
-    hooks = configured.get(setup.HOOKS_KEY)
-    if not isinstance(hooks, dict):
-        return [Check("HOOK_INVALID", False, "settings.hooks is missing or not an object")]
+    if host == moments.HOST_ANTIGRAVITY:
+        hooks = configured.get(setup.ANTIGRAVITY_HOOK_NAME)
+        if not isinstance(hooks, dict):
+            return [
+                Check(
+                    "HOOK_INVALID",
+                    False,
+                    f"hooks.{setup.ANTIGRAVITY_HOOK_NAME} is missing or not an object",
+                )
+            ]
+    else:
+        hooks = configured.get(setup.HOOKS_KEY)
+        if not isinstance(hooks, dict):
+            return [Check("HOOK_INVALID", False, "settings.hooks is missing or not an object")]
     expected_store = setup.render_command([str(store_root.resolve())])
     failures = []
     for event in moments.DIALECTS[host]:
@@ -427,7 +438,11 @@ def _mcp_servers(target: pathlib.Path, key: str) -> dict[str, object] | None:
     instead of in the home directory. Look in both places before reporting the
     server as absent.
     """
-    for path in (target.parent / "mcp.json", target.parent.parent / ".claude.json"):
+    for path in (
+        target.parent / "mcp_config.json",
+        target.parent / "mcp.json",
+        target.parent.parent / ".claude.json",
+    ):
         try:
             found = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):

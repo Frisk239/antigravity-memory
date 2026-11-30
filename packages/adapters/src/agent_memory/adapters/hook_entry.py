@@ -46,6 +46,7 @@ KEY_MUSE_SETTINGS = "muse_settings"
 CLAUDE_OUTPUT_KEY = "hookSpecificOutput"
 CLAUDE_CONTEXT_KEY = "additionalContext"
 CLAUDE_EVENT_OUTPUT_KEY = "hookEventName"
+ANTIGRAVITY_INJECT_KEY = "injectSteps"
 KEY_DISTILL = "distill"
 DISTILL_LAUNCHED = "launched"
 DISTILL_SKIPPED = "skipped"
@@ -57,7 +58,7 @@ MUSE_SETTINGS_FLAG = "--muse-settings"
 EXECUTOR_BINARY = "mem"
 AUTO_DREAM_FLAG = "--auto-dream"
 JOB_FLAG = "--job"
-PRINTED_KEYS = (CLAUDE_OUTPUT_KEY, CLAUDE_CONTEXT_KEY)
+PRINTED_KEYS = (CLAUDE_OUTPUT_KEY, CLAUDE_CONTEXT_KEY, ANTIGRAVITY_INJECT_KEY)
 TRIGGER_SOURCE_HOOK = "hook"
 
 Launcher = Callable[[Store, str, str], bool]
@@ -72,9 +73,12 @@ class _Timeout(Exception):
 def main(argv: Sequence[str] | None = None) -> int:
     """Hooks fired by the executor's own host session stand down, or distillation recurses."""
     if os.environ.get(EXECUTOR_ENV_VAR):
+        if argv and moments.HOST_ANTIGRAVITY in argv:
+            print("{}")
         return EXIT_OK
     stdio.use_utf8()
     store: Store | None = None
+    is_antigravity = False
     try:
         parser = argparse.ArgumentParser(prog="mem-hook")
         parser.add_argument(HOST_FLAG, default=moments.HOST_CLAUDE_CODE)
@@ -82,6 +86,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.add_argument(MUSE_DATA_HOME_FLAG, default="")
         parser.add_argument(MUSE_SETTINGS_FLAG, default="")
         args = parser.parse_args(argv or ())
+        is_antigravity = args.host == moments.HOST_ANTIGRAVITY
         event = normalize_event(json.loads(sys.stdin.read() or "{}"), args.host)
         if args.store:
             event["store"] = args.store
@@ -99,8 +104,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             response = handle(store, event)
         if any(key in response for key in PRINTED_KEYS):
             print(json.dumps(response))
+        elif is_antigravity:
+            print("{}")
     except Exception:
         _log(store, traceback.format_exc())
+        if is_antigravity:
+            print("{}")
     return EXIT_OK
 
 
@@ -155,6 +164,16 @@ def _inject(store: Store, host: str) -> dict[str, object]:
                 CLAUDE_EVENT_OUTPUT_KEY: "SessionStart",
                 CLAUDE_CONTEXT_KEY: context,
             }
+        }
+    if host == moments.HOST_ANTIGRAVITY:
+        return {
+            ANTIGRAVITY_INJECT_KEY: [
+                {
+                    "systemMessage": {
+                        "systemMessage": context,
+                    }
+                }
+            ]
         }
     return {CLAUDE_CONTEXT_KEY: context}
 
@@ -263,6 +282,13 @@ def normalize_event(event: object, host: str = "") -> dict[str, object]:
     normalized = dict(event)
     if host:
         normalized[KEY_HOST] = host
+    if host == moments.HOST_ANTIGRAVITY or normalized.get(KEY_HOST) == moments.HOST_ANTIGRAVITY:
+        if KEY_EVENT_CLAUDE not in normalized and "hookEventName" in normalized:
+            normalized[KEY_EVENT_CLAUDE] = normalized["hookEventName"]
+        if KEY_SESSION not in normalized and "conversationId" in normalized:
+            normalized[KEY_SESSION] = normalized["conversationId"]
+        if KEY_TRANSCRIPT not in normalized and "transcriptPath" in normalized:
+            normalized[KEY_TRANSCRIPT] = normalized["transcriptPath"]
     return normalized
 
 
