@@ -47,6 +47,7 @@ CLAUDE_OUTPUT_KEY = "hookSpecificOutput"
 CLAUDE_CONTEXT_KEY = "additionalContext"
 CLAUDE_EVENT_OUTPUT_KEY = "hookEventName"
 ANTIGRAVITY_INJECT_KEY = "injectSteps"
+COMPACT_STATE_FILENAME = "compact_injections.json"
 KEY_DISTILL = "distill"
 DISTILL_LAUNCHED = "launched"
 DISTILL_SKIPPED = "skipped"
@@ -128,6 +129,15 @@ def handle(
         (dream_launch or _launch_dream)(store, host)
         _offer_drain(store, drain_launch)
         return response
+    if moment == moments.MOMENT_COMPACT_CHECK:
+        return _compact_check(
+            store,
+            event,
+            host,
+            launch or launch_distill,
+            dream_launch or _launch_dream,
+            drain_launch,
+        )
     if moment in (moments.MOMENT_PAUSE, moments.MOMENT_EVICT):
         return _boundary(
             store,
@@ -176,6 +186,65 @@ def _inject(store: Store, host: str) -> dict[str, object]:
             ]
         }
     return {CLAUDE_CONTEXT_KEY: context}
+
+
+def _compact_check(
+    store: Store,
+    event: dict[str, object],
+    host: str,
+    launch: Launcher,
+    dream_launch: DreamLauncher,
+    drain_launch: DrainLauncher | None,
+) -> dict[str, object]:
+    """Re-inject MEMORY.md and trigger distill once per Antigravity compaction checkpoint."""
+    if host != moments.HOST_ANTIGRAVITY:
+        return {}
+    session = str(event.get(KEY_SESSION) or "")
+    transcript_raw = event.get(KEY_TRANSCRIPT)
+    if not session or not transcript_raw:
+        return {}
+    from . import antigravity_session
+
+    checkpoint_step = antigravity_session.latest_checkpoint_step(pathlib.Path(str(transcript_raw)))
+    if checkpoint_step is None:
+        return {}
+    state_path = store.layout.state_dir / COMPACT_STATE_FILENAME
+    state = _read_compact_state(state_path)
+    last_step = state.get(session)
+    if isinstance(last_step, int) and checkpoint_step <= last_step:
+        return {}
+    state[session] = checkpoint_step
+    _write_compact_state(state_path, state)
+    _boundary(
+        store,
+        event,
+        host,
+        moments.MOMENT_EVICT,
+        launch,
+        dream_launch,
+        drain_launch,
+    )
+    return _inject(store, host)
+
+
+def _read_compact_state(path: pathlib.Path) -> dict[str, int]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        str(k): v for k, v in parsed.items() if isinstance(v, int) and not isinstance(v, bool)
+    }
+
+
+def _write_compact_state(path: pathlib.Path, state: dict[str, int]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError:
+        return
 
 
 def _boundary(

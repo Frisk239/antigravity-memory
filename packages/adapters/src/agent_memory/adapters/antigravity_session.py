@@ -35,6 +35,33 @@ def items(path: pathlib.Path) -> list[str]:
     return found
 
 
+def latest_checkpoint_step(path: pathlib.Path) -> int | None:
+    """Return the highest step_index of a SYSTEM CHECKPOINT (compaction) in transcript.jsonl."""
+    if not path.exists():
+        return None
+    latest: int | None = None
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if '"CHECKPOINT"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(entry, dict)
+            and entry.get("type") == "CHECKPOINT"
+            and entry.get("source") == "SYSTEM"
+        ):
+            step = entry.get("step_index")
+            if (
+                isinstance(step, int)
+                and not isinstance(step, bool)
+                and (latest is None or step > latest)
+            ):
+                latest = step
+    return latest
+
+
 def _render_entry(entry: dict[str, object]) -> str:
     step_type = entry.get("type")
     source = entry.get("source")

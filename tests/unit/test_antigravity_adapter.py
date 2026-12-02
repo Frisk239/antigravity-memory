@@ -132,11 +132,91 @@ def test_antigravity_setup_and_doctor(tmp_path: pathlib.Path) -> None:
     hooks_json = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert "agent-memory" in hooks_json
     assert len(hooks_json["agent-memory"]["SessionStart"]) == 1
+    assert len(hooks_json["agent-memory"]["PreInvocation"]) == 1
     assert len(hooks_json["agent-memory"]["Stop"]) == 1
 
     checks = doctor._hook_checks(hooks_json, moments.HOST_ANTIGRAVITY, store.root, hooks_path)
     assert len(checks) == 1
     assert checks[0].ok, checks[0].detail
+
+
+def test_antigravity_preinvocation_reinjects_only_after_compact(tmp_path: pathlib.Path) -> None:
+    store = Store(tmp_path / "store")
+    store.init()
+    (store.root / "MEMORY.md").write_text("# Memory\n- Use pnpm\n", encoding="utf-8")
+    log = tmp_path / "transcript.jsonl"
+    log.write_text(
+        json.dumps(
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nHello\n</USER_REQUEST>",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    pre_event = hook_entry.normalize_event(
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-compact",
+            "transcriptPath": str(log),
+        },
+        moments.HOST_ANTIGRAVITY,
+    )
+    launched: list[tuple[str, str]] = []
+
+    # Before any CHECKPOINT: no injection, zero cache impact
+    assert hook_entry.handle(store, pre_event, launch=lambda _s, sid, h: True) == {}
+
+    # After compaction CHECKPOINT at step 50: re-injects once and launches distill
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "step_index": 50,
+                    "source": "SYSTEM",
+                    "type": "CHECKPOINT",
+                    "content": "# Resuming from a compaction\n",
+                }
+            )
+            + "\n"
+        )
+    resp = hook_entry.handle(
+        store,
+        pre_event,
+        launch=lambda _s, sid, h: launched.append((sid, h)) or True,
+        dream_launch=lambda _s, _h: None,
+    )
+    assert "injectSteps" in resp
+    assert "Use pnpm" in resp["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert launched == [("conv-compact", moments.HOST_ANTIGRAVITY)]
+
+    # Next turn without a new compaction: returns {} (no duplicate injection)
+    assert hook_entry.handle(store, pre_event, launch=lambda _s, sid, h: True) == {}
+
+    # Second compaction at step 120: re-injects again
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "step_index": 120,
+                    "source": "SYSTEM",
+                    "type": "CHECKPOINT",
+                    "content": "# Resuming from a compaction\n",
+                }
+            )
+            + "\n"
+        )
+    resp2 = hook_entry.handle(
+        store,
+        pre_event,
+        launch=lambda _s, sid, h: True,
+        dream_launch=lambda _s, _h: None,
+    )
+    assert "injectSteps" in resp2
 
 
 def test_antigravity_dialect_command_and_json_parsing(tmp_path: pathlib.Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 MOMENT_INJECT = "inject"
 MOMENT_PAUSE = "pause"
 MOMENT_EVICT = "evict"
+MOMENT_COMPACT_CHECK = "compact_check"
 
 HOST_CLAUDE_CODE = "claude-code"
 HOST_CODEX = "codex"
@@ -32,6 +33,7 @@ DIALECTS: dict[str, dict[str, str]] = {
     },
     HOST_ANTIGRAVITY: {
         "SessionStart": MOMENT_INJECT,
+        "PreInvocation": MOMENT_COMPACT_CHECK,
         "Stop": MOMENT_PAUSE,
     },
     HOST_GENERIC: {
