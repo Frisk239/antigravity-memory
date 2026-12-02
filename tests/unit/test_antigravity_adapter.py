@@ -141,7 +141,7 @@ def test_antigravity_setup_and_doctor(tmp_path: pathlib.Path) -> None:
 
 def test_antigravity_dialect_command_and_json_parsing(tmp_path: pathlib.Path) -> None:
     dialect = AntigravityDialect()
-    spec = HostSpec(name=HOST_ANTIGRAVITY, binary="agy", model="gemini-3.8-flash-low")
+    spec = HostSpec(name=HOST_ANTIGRAVITY, binary="agy", model="gemini-4-neon-low")
     cmd = dialect.command(
         spec,
         tools_enabled=False,
@@ -151,21 +151,42 @@ def test_antigravity_dialect_command_and_json_parsing(tmp_path: pathlib.Path) ->
         answer_file=tmp_path / "answer.txt",
     )
     assert cmd[0] == "agy"
-    assert "--output-format" in cmd and "json" in cmd
+    assert "--input-format" in cmd and "stream-json" in cmd
+    assert "--output-format" in cmd
     assert "--disable-slash-commands" in cmd
     assert dialect.disables_native_memory(" ".join(cmd))
 
-    raw = json.dumps(
-        {
-            "conversation_id": "abc",
-            "status": "SUCCESS",
-            "response": "AGENT_MEMORY_READY\n",
-            "num_turns": 1,
-            "usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 5},
-        }
+    long_prompt = "x" * 40000
+    inv_cmd, payload = dialect.invocation(cmd, long_prompt, "sys", tmp_path)
+    assert inv_cmd == cmd
+    parsed_in = json.loads(payload)
+    assert parsed_in["event"] == "user"
+    assert parsed_in["message"]["role"] == "user"
+    assert long_prompt in parsed_in["message"]["content"]
+
+    stream_raw = "\n".join(
+        [
+            json.dumps({"event": "init", "conversation_id": "abc"}),
+            json.dumps(
+                {
+                    "event": "result",
+                    "result": {
+                        "conversation_id": "abc",
+                        "status": "SUCCESS",
+                        "response": "AGENT_MEMORY_READY\n",
+                        "num_turns": 1,
+                        "usage": {
+                            "input_tokens": 100,
+                            "cache_read_tokens": 50,
+                            "output_tokens": 5,
+                        },
+                    },
+                }
+            ),
+        ]
     )
-    assert dialect.answer(raw, tmp_path / "answer.txt") == "AGENT_MEMORY_READY"
-    usage = dialect.usage(raw)
+    assert dialect.answer(stream_raw, tmp_path / "answer.txt") == "AGENT_MEMORY_READY"
+    usage = dialect.usage(stream_raw)
     assert usage is not None
     assert usage.turns == 1
     assert usage.input_tokens == 100

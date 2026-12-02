@@ -25,7 +25,7 @@
 - **前台极快、保护 Prompt Cache**：只在 `SessionStart` 一次性静态注入极短的 `MEMORY.md` 单行索引（后续轮次 100% 命中缓存）；真正需要细节时，Agent 按 `索引 → 大纲/摘要 → 全文 → 原始对话` 逐级按需读取，**绝不在每轮回答前硬塞大段文本**。
 - **后台自动蒸馏 + Auto-Dream 睡眠整理**：`Stop` 钩子在回合结束时毫秒级捕获增量对话，交给**后台无窗分离进程**异步蒸馏并定期执行 Dream 整理（合并、去重、按时间线替代旧结论；删除操作仅生成提议等待人工确认，防止误删）。
 - **纯 Markdown 是唯一事实源**：所有记忆都是磁盘上可读可改、可进 Git 的普通 `.md` 文件，SQLite/FTS5 只是随时可删可重建的本地缓存。
-- **零额外 API Key、零常驻服务**：后台蒸馏与 Dream 整理直接复用本机已登录的 `agy` CLI（默认使用轻量快速的 `gemini-3.8-flash-low`），无需单独购买 API Key，也无需常驻运行后端数据库服务。
+- **零额外 API Key、零常驻服务**：后台蒸馏与 Dream 整理直接复用本机已登录的 `agy` CLI（默认使用 `gemini-4-neon-low`，并通过 `stream-json` 标准输入传参，避免 Windows 命令行长度上限），无需单独购买 API Key，也无需常驻运行后端数据库服务。
 
 ---
 
@@ -126,7 +126,7 @@ mem rebuild
 3. **Antigravity 会话日志解析器**（`antigravity_session.py`）：
    - 解析 `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`，只提取用户显式输入（剥离 `<USER_REQUEST>` 与元数据标签）与模型最终回复，自动过滤工具大段输出与内部 thinking。
 4. **`agy` 无头后台推理方言**（`hosts.py`）：
-   - 新增 `AntigravityDialect`，通过 `agy --output-format json --disable-slash-commands --model gemini-3.8-flash-low -p ...` 执行单轮无头蒸馏与 Dream 整理，零递归、零额外 API Key；同时修复了 Windows 下 `PATH` 拼接分隔符问题。
+   - 新增 `AntigravityDialect`，通过 `agy --input-format stream-json --output-format stream-json --disable-slash-commands --model gemini-4-neon-low --print=` 经标准输入执行单轮无头蒸馏与 Dream 整理，彻底规避 Windows 32KB 命令行长度限制，零递归、零额外 API Key；同时修复了 Windows 下 `PATH` 拼接分隔符问题。
 
 ---
 

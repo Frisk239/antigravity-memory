@@ -42,7 +42,7 @@ BINARIES = {
     HOST_CODEX: ("codex", "gpt-5.6-sol"),
     HOST_HERMES: ("hermes", "google/gemini-3.7-flash"),
     HOST_MUSE_CODE: ("muse", ""),
-    HOST_ANTIGRAVITY: ("agy", "gemini-3.8-flash-low"),
+    HOST_ANTIGRAVITY: ("agy", "gemini-4-neon-low"),
 }
 MEM_TOOL_PATTERN = "Bash(mem:*)"
 CLAUDE_NATIVE_TOOLS = "Write,Edit,NotebookEdit,WebSearch,WebFetch,Task"
@@ -599,9 +599,9 @@ class MuseCodeDialect(Dialect):
 
 
 class AntigravityDialect(Dialect):
-    """Google Antigravity CLI (`agy -p`) running one fast headless text turn."""
+    """Google Antigravity CLI (`agy`) running one fast headless turn over stream-json stdin."""
 
-    prompt_on_stdin = False
+    prompt_on_stdin = True
     supports_tools = False
     tools_by_default = False
 
@@ -619,21 +619,22 @@ class AntigravityDialect(Dialect):
     ):
         command = [
             spec.binary,
+            "--input-format",
+            "stream-json",
             "--output-format",
-            "json",
+            "stream-json",
             "--disable-slash-commands",
             "--print-timeout",
             f"{max(10, int(spec.timeout_seconds))}s",
         ]
         if spec.model:
             command += ["--model", spec.model]
-        command += ["-p", PROMPT_PLACEHOLDER]
+        command.append("--print=")
         return command
 
     def stdin(self, prompt: str, system_prompt: str) -> str:
-        if system_prompt:
-            return f"{system_prompt}{PROMPT_SEPARATOR}{prompt}"
-        return prompt
+        text = f"{system_prompt}{PROMPT_SEPARATOR}{prompt}" if system_prompt else prompt
+        return json.dumps({"event": "user", "message": {"role": "user", "content": text}}) + "\n"
 
     def answer(self, stdout: str, answer_file: pathlib.Path) -> str:
         parsed = _antigravity_result(stdout)
@@ -1123,7 +1124,7 @@ def _claude_result(stdout: str) -> dict[str, object] | None:
 
 
 def _antigravity_result(stdout: str) -> dict[str, object] | None:
-    for candidate in (stdout, *reversed(stdout.splitlines())):
+    for candidate in (*reversed(stdout.splitlines()), stdout):
         stripped = candidate.strip()
         if not stripped.startswith("{"):
             continue
@@ -1131,7 +1132,11 @@ def _antigravity_result(stdout: str) -> dict[str, object] | None:
             parsed = json.loads(stripped)
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict) and "response" in parsed:
+        if not isinstance(parsed, dict):
+            continue
+        if parsed.get("event") == "result" and isinstance(parsed.get("result"), dict):
+            return parsed["result"]
+        if "response" in parsed:
             return parsed
     return None
 
