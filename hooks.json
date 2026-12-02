@@ -1,0 +1,25 @@
+{
+  "agent-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node src/hook-entry.mjs --event SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node src/hook-entry.mjs --event PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node src/hook-entry.mjs --event Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

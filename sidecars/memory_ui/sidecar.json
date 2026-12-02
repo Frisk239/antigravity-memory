@@ -1,0 +1,10 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Antigravity Memory UI",
+  "description": "Local loopback API and ZCode-style Settings Memory management panel for Antigravity Memory.",
+  "has_web_ui": false
+}

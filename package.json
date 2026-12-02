@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-memory",
+  "version": "1.0.0",
+  "description": "Pure Node.js per-project Markdown long-term memory, Auto-Dream consolidation, and Settings UI for Google Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "install:plugin": "node src/install-plugin.mjs --install",
+    "status": "node src/install-plugin.mjs --status",
+    "uninstall:plugin": "node src/install-plugin.mjs --uninstall"
+  }
+}

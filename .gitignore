@@ -4,6 +4,7 @@ benchmarks/
 .state/
 .env
 .venv/
+reference/
 __pycache__/
 *.pyc
 .coverage

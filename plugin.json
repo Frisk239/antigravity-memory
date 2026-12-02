@@ -1,0 +1,8 @@
+{
+  "name": "agent-memory",
+  "displayName": "Antigravity Memory",
+  "version": "1.0.0",
+  "description": "Per-project Markdown long-term memory with background Extraction, 4-phase Auto-Dream consolidation, and native Settings UI.",
+  "license": "MIT",
+  "repository": "https://github.com/Frisk239/antigravity-memory"
+}
