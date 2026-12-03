@@ -26,7 +26,9 @@ import {
   resolveProject,
   UNASSIGNED_PROJECT_ID,
 } from '../src/paths.mjs';
-import { latestCheckpointStep, parseTranscriptTurns } from '../src/transcript.mjs';
+import { buildDreamPrompt } from '../src/prompts.mjs';
+import { latestCheckpointStep, parseTranscriptTurns, scanCheckpointDelta } from '../src/transcript.mjs';
+import { acquireLock, releaseLock, runExtraction } from '../src/worker.mjs';
 
 function makeTmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mem-test-'));
@@ -218,6 +220,135 @@ test('hooks strictly isolate projects, re-inject once after /compact checkpoint,
       { memoryHome: home }
     );
     assert.deepEqual(disabledStart, {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('v1.1.0 upgrades: incremental checkpoint scan, directMemoryWrite guard, coalescing queue & Dream budget cap', async () => {
+  const tmp = makeTmp();
+  try {
+    const home = path.join(tmp, 'home');
+    const ws = path.join(tmp, 'repo-v11');
+    fs.mkdirSync(ws, { recursive: true });
+    const proj = resolveProject(ws, { memoryHome: home, skipGitAlign: true });
+    registerProject(proj, home);
+
+    // 1. Incremental scanCheckpointDelta advances byteOffset and only scans appended tail
+    const log = path.join(tmp, 'inc.jsonl');
+    fs.writeFileSync(
+      log,
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Hello world' }) + '\n',
+      'utf8'
+    );
+    const s1 = scanCheckpointDelta(log, 0);
+    assert.equal(s1.checkpointStep, null);
+    assert.ok(s1.nextByteOffset > 0);
+
+    fs.appendFileSync(
+      log,
+      JSON.stringify({ step_index: 15, source: 'SYSTEM', type: 'CHECKPOINT', content: '# Compact' }) + '\n',
+      'utf8'
+    );
+    const s2 = scanCheckpointDelta(log, s1.nextByteOffset);
+    assert.equal(s2.checkpointStep, 15);
+    assert.ok(s2.nextByteOffset > s1.nextByteOffset);
+
+    const s3 = scanCheckpointDelta(log, s2.nextByteOffset);
+    assert.equal(s3.checkpointStep, null);
+    assert.equal(s3.nextByteOffset, s2.nextByteOffset);
+
+    // 2. Direct memory write skips redundant LLM extraction
+    const directLog = path.join(tmp, 'direct.jsonl');
+    fs.writeFileSync(
+      directLog,
+      [
+        JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Save this note to memory' }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: 'Saved.',
+          tool_calls: [{ name: 'write_file', args: { Path: path.join(proj.memoryDir, 'manual.md'), Content: 'hi' } }],
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    let promptCalls = 0;
+    const directRes = await runExtraction({
+      projectDir: proj.projectDir,
+      projectName: proj.name,
+      workspacePath: ws,
+      sessionId: 'sess-direct',
+      transcriptPath: directLog,
+      memoryHome: home,
+      runPrompt: async () => {
+        promptCalls++;
+        return { ok: true, response: '{"nothingToSave":true}' };
+      },
+      fetchModels: async () => ({ raw: [{ id: 'gemini-4-neon-low', family: 'Gemini 4 Neon', effort: 'Low' }], families: [] }),
+    });
+    assert.equal(directRes.status, 'direct-memory-write');
+    assert.equal(promptCalls, 0);
+
+    // 3. Coalescing queue: if lock is busy, runExtraction writes extract.pending and returns coalesced
+    const lockPath = path.join(proj.stateDir, 'extract.lock');
+    const pendingPath = path.join(proj.stateDir, 'extract.pending');
+    assert.equal(acquireLock(lockPath), true);
+    const coalRes = await runExtraction({
+      projectDir: proj.projectDir,
+      projectName: proj.name,
+      workspacePath: ws,
+      sessionId: 'sess-coal',
+      transcriptPath: log,
+      memoryHome: home,
+    });
+    assert.equal(coalRes.status, 'coalesced');
+    assert.equal(fs.existsSync(pendingPath), true);
+    releaseLock(lockPath);
+
+    // Next lock holder automatically drains extract.pending after its own pass
+    const normalLog = path.join(tmp, 'normal.jsonl');
+    fs.writeFileSync(
+      normalLog,
+      JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'Remember we use pnpm' }) + '\n',
+      'utf8'
+    );
+    const seenPrompts = [];
+    const drainRes = await runExtraction({
+      projectDir: proj.projectDir,
+      projectName: proj.name,
+      workspacePath: ws,
+      sessionId: 'sess-main',
+      transcriptPath: normalLog,
+      memoryHome: home,
+      runPrompt: async ({ prompt }) => {
+        seenPrompts.push(prompt);
+        return { ok: true, response: '{"nothingToSave":true,"summary":"none"}' };
+      },
+      fetchModels: async () => ({ raw: [{ id: 'gemini-4-neon-low', family: 'Gemini 4 Neon', effort: 'Low' }], families: [] }),
+    });
+    assert.equal(drainRes.status, 'ok');
+    assert.equal(fs.existsSync(pendingPath), false, 'pending marker drained');
+    assert.equal(seenPrompts.length, 2, 'ran both primary pass and coalesced pass');
+
+    // 4. Dream prompt character budget caps huge memory sets cleanly
+    const hugeFiles = Array.from({ length: 30 }, (_, i) => ({
+      filename: `mem-${i}.md`,
+      updatedAt: '2026-12-03T00:00:00Z',
+      content: 'x'.repeat(10_000),
+    }));
+    const dreamPrompt = buildDreamPrompt({
+      projectName: 'huge',
+      workspacePath: ws,
+      memoryFilesWithContent: hugeFiles,
+      agentsMdContent: 'y'.repeat(15_000),
+      todayIso: '2026-12-03',
+      recentSessionCount: 5,
+    });
+    assert.ok(dreamPrompt.length < 95_000, `dreamPrompt stayed bounded (${dreamPrompt.length} chars)`);
+    assert.match(dreamPrompt, /truncated at 6000 chars/);
+    assert.match(dreamPrompt, /omitted to stay within Dream prompt budget/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

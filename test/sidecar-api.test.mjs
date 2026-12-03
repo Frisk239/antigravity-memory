@@ -96,6 +96,19 @@ test('Sidecar REST API enforces token auth and supports full ZCode-style CRUD + 
     assert.equal(dreamData.status, 'ok');
     assert.equal(dreamCalled, 1);
 
+    // Fetch worker activity logs
+    fs.mkdirSync(proj.stateDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(proj.stateDir, 'worker.log'),
+      '[2026-12-03T01:00:00Z] extract ok session=s1\n[2026-12-03T02:00:00Z] dream ok\n',
+      'utf8'
+    );
+    const logsRes = await fetch(`${base}/api/projects/${pid}/logs?limit=10`, { headers });
+    assert.equal(logsRes.status, 200);
+    const logsData = await logsRes.json();
+    assert.equal(logsData.lines.length, 2);
+    assert.match(logsData.lines[0], /dream ok/);
+
     // Delete file
     const delRes = await fetch(`${base}/api/projects/${pid}/file?name=${encodeURIComponent(created.filename)}`, {
       method: 'DELETE',

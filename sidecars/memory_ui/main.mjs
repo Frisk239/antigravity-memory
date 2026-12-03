@@ -25,6 +25,23 @@ import { runDream } from '../../src/worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INJECT_SCRIPT_PATH = path.join(__dirname, 'settings-inject.js');
+const INJECT_SCRIPT_VERSION = '1.1.0';
+
+function readRecentWorkerLogs(stateDir, limit = 20) {
+  const logPath = path.join(stateDir, 'worker.log');
+  if (!fs.existsSync(logPath)) return [];
+  try {
+    const raw = fs.readFileSync(logPath, 'utf8');
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const bounded = Math.max(1, Math.min(100, Number(limit) || 20));
+    return lines.slice(-bounded).reverse();
+  } catch {
+    return [];
+  }
+}
 
 function readJsonSafe(filePath, fallback) {
   try {
@@ -283,6 +300,16 @@ export function createMemoryApiServer(options = {}) {
         return sendJson(res, 200, { ok: true });
       }
 
+      const logsMatch = /^\/api\/projects\/([^/]+)\/logs$/.exec(pathname);
+      if (req.method === 'GET' && logsMatch) {
+        const projectId = decodeURIComponent(logsMatch[1]);
+        const project = getProjectById(projectId, memoryHome);
+        if (!project) return sendJson(res, 404, { error: 'Project not found' });
+        const limit = Number.parseInt(url.searchParams.get('limit') || '20', 10);
+        const lines = readRecentWorkerLogs(project.stateDir, limit);
+        return sendJson(res, 200, { projectId: project.id, lines });
+      }
+
       return sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
       return sendJson(res, 500, { error: err?.message || String(err) });
@@ -398,11 +425,18 @@ async function injectIntoAntigravityWindows(apiUrl, token) {
   const bootstrap = `(() => {
     const targetApi = ${JSON.stringify(apiUrl)};
     const targetToken = ${JSON.stringify(token)};
-    if (window.__AG_MEM_MOUNTED__ && window.__AG_MEM_API_URL__ === targetApi && window.__AG_MEM_TOKEN__ === targetToken) {
+    const targetVersion = ${JSON.stringify(INJECT_SCRIPT_VERSION)};
+    if (
+      window.__AG_MEM_MOUNTED__ &&
+      window.__AG_MEM_VERSION__ === targetVersion &&
+      window.__AG_MEM_API_URL__ === targetApi &&
+      window.__AG_MEM_TOKEN__ === targetToken
+    ) {
       return 'already-mounted';
     }
     window.__AG_MEM_API_URL__ = targetApi;
     window.__AG_MEM_TOKEN__ = targetToken;
+    window.__AG_MEM_VERSION__ = targetVersion;
     ${scriptBody}
     return 'injected';
   })();`;

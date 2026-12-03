@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, readConfig, registerProject } from './config.mjs';
 import { readBoundedMemoryIndex } from './memory-store.mjs';
 import { extractWorkspaceFromEvent, getMemoryHome, resolveProject } from './paths.mjs';
-import { latestCheckpointStep } from './transcript.mjs';
+import { scanCheckpointDelta } from './transcript.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.join(__dirname, 'worker.mjs');
@@ -101,17 +101,35 @@ export function handleHookEvent(event, options = {}) {
   }
 
   if (eventName === 'PreInvocation') {
-    // Ultra-fast path: 99.9% of turns have no new compaction checkpoint -> return {} immediately.
+    // Ultra-fast incremental path: only reads newly appended tail bytes (O(delta-bytes)).
+    // 99.9% of turns have no new compaction checkpoint -> return {} immediately with zero cache impact.
     if (!sessionId || !transcriptPath) return {};
-    const cpStep = latestCheckpointStep(transcriptPath);
-    if (cpStep === null) return {};
 
     const statePath = path.join(project.stateDir, 'compact-watermarks.json');
     const state = readJsonSafe(statePath, {});
-    if (typeof state[sessionId] === 'number' && cpStep <= state[sessionId]) {
+    const prevRaw = state[sessionId];
+    const prevByteOffset =
+      prevRaw && typeof prevRaw === 'object' && typeof prevRaw.byteOffset === 'number'
+        ? prevRaw.byteOffset
+        : 0;
+    const prevStep =
+      typeof prevRaw === 'number'
+        ? prevRaw
+        : prevRaw && typeof prevRaw === 'object' && typeof prevRaw.lastCheckpointStep === 'number'
+          ? prevRaw.lastCheckpointStep
+          : -1;
+
+    const { checkpointStep, nextByteOffset } = scanCheckpointDelta(transcriptPath, prevByteOffset);
+
+    if (checkpointStep === null || checkpointStep <= prevStep) {
+      if (nextByteOffset !== prevByteOffset) {
+        state[sessionId] = { byteOffset: nextByteOffset, lastCheckpointStep: prevStep };
+        atomicWriteJson(statePath, state);
+      }
       return {};
     }
-    state[sessionId] = cpStep;
+
+    state[sessionId] = { byteOffset: nextByteOffset, lastCheckpointStep: checkpointStep };
     atomicWriteJson(statePath, state);
     registerProject(project, memoryHome);
     spawnFn(project, sessionId, transcriptPath, memoryHome);

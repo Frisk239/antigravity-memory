@@ -15,6 +15,7 @@ const COPY_ITEMS = [
   'plugin.json',
   'hooks.json',
   'LICENSE',
+  'assets',
   'src',
   'skills',
   'sidecars',
@@ -46,11 +47,22 @@ function runAgy(args) {
   }
 }
 
-function install() {
-  if (fs.existsSync(TARGET_DIR)) {
-    fs.rmSync(TARGET_DIR, { recursive: true, force: true });
+function cleanDirBestEffort(dir, keepNames = new Set()) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (keepNames.has(entry.name)) continue;
+    const full = path.join(dir, entry.name);
+    try {
+      fs.rmSync(full, { recursive: true, force: true });
+    } catch {
+      // On Windows, a running sidecar may hold a directory handle; overwrite in place instead.
+    }
   }
+}
+
+function install() {
   fs.mkdirSync(TARGET_DIR, { recursive: true });
+  cleanDirBestEffort(TARGET_DIR, new Set(COPY_ITEMS));
   for (const item of COPY_ITEMS) {
     const src = path.join(REPO_ROOT, item);
     if (fs.existsSync(src)) {
@@ -66,7 +78,7 @@ function install() {
   console.log(`Installed ${PLUGIN_NAME} -> ${TARGET_DIR}`);
   console.log(`Memory home      -> ${getMemoryHome()}`);
   console.log(`agy validate     -> ${validate.ok ? 'PASSED' : 'FAILED'}`);
-  if (!validate.ok) console.log(validate.out);
+  if (validate.out) console.log(validate.out);
   console.log(`agy enable       -> ${enable.ok ? 'ENABLED' : 'WARN'}`);
   if (!enable.ok) console.log(enable.out);
   if (!validate.ok) process.exit(1);

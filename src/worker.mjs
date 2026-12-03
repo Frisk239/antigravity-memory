@@ -15,6 +15,7 @@ import { parseTranscriptTurns } from './transcript.mjs';
 
 const LOCK_STALE_MS = 60 * 60 * 1000;
 const MAX_EXTRACT_CHARS = 36_000;
+const MAX_COALESCE_PASSES = 5;
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -121,99 +122,180 @@ function trimTurnsToBudget(turns, maxChars = MAX_EXTRACT_CHARS) {
   return kept;
 }
 
-export async function runExtraction({ projectDir, projectName, workspacePath, sessionId, transcriptPath, memoryHome = getMemoryHome() }) {
+export async function runExtraction({
+  projectDir,
+  projectName,
+  workspacePath,
+  sessionId,
+  transcriptPath,
+  memoryHome = getMemoryHome(),
+  runPrompt = runAgyPrompt,
+  fetchModels = fetchAgyModels,
+}) {
   const memoryDir = path.join(projectDir, 'memory');
   const stateDir = path.join(projectDir, '.state');
   const lockPath = path.join(stateDir, 'extract.lock');
+  const pendingPath = path.join(stateDir, 'extract.pending');
 
   if (!acquireLock(lockPath)) {
-    return { status: 'locked' };
+    if (sessionId && transcriptPath) {
+      atomicWriteJson(pendingPath, { sessionId, transcriptPath, at: Date.now() });
+      appendLog(stateDir, `extract coalesced session=${sessionId} (lock busy)`);
+    }
+    return { status: 'coalesced' };
   }
 
+  let currentSessionId = sessionId;
+  let currentTranscriptPath = transcriptPath;
+  let lastResult = { status: 'no-user-prose' };
+  let totalUpserted = 0;
+  let totalDeleted = 0;
+  let shouldCheckDream = false;
+
   try {
-    const config = readConfig(memoryHome);
-    if (!config.enabled) return { status: 'disabled' };
+    for (let pass = 0; pass < MAX_COALESCE_PASSES; pass++) {
+      const config = readConfig(memoryHome);
+      if (!config.enabled) return { status: 'disabled' };
 
-    const watermarksPath = path.join(stateDir, 'watermarks.json');
-    const watermarks = readJsonSafe(watermarksPath, {});
-    const prevStep = typeof watermarks[sessionId] === 'number' ? watermarks[sessionId] : -1;
+      const watermarksPath = path.join(stateDir, 'watermarks.json');
+      const watermarks = readJsonSafe(watermarksPath, {});
+      const prevStep = typeof watermarks[currentSessionId] === 'number' ? watermarks[currentSessionId] : -1;
 
-    const { turns, maxStepIndex } = parseTranscriptTurns(transcriptPath, prevStep);
-    const hasUserTurn = turns.some((t) => t.role === 'user' && t.content.trim().length >= 4);
-    if (!hasUserTurn) {
-      if (maxStepIndex > prevStep) {
-        watermarks[sessionId] = maxStepIndex;
-        atomicWriteJson(watermarksPath, watermarks);
+      const { turns, maxStepIndex, directMemoryWrite } = parseTranscriptTurns(currentTranscriptPath, prevStep, {
+        memoryDir,
+      });
+
+      if (directMemoryWrite) {
+        if (maxStepIndex > prevStep) {
+          watermarks[currentSessionId] = maxStepIndex;
+          atomicWriteJson(watermarksPath, watermarks);
+        }
+        appendLog(stateDir, `extract skipped session=${currentSessionId} reason=direct-memory-write`);
+        lastResult = { status: 'direct-memory-write' };
+      } else {
+        const hasUserTurn = turns.some((t) => t.role === 'user' && t.content.trim().length >= 4);
+        if (!hasUserTurn) {
+          if (maxStepIndex > prevStep) {
+            watermarks[currentSessionId] = maxStepIndex;
+            atomicWriteJson(watermarksPath, watermarks);
+          }
+          lastResult = { status: 'no-user-prose' };
+        } else {
+          const existingFiles = listMemoryFiles(memoryDir).filter((f) => !f.isIndex);
+          const catalog = await fetchModels({ memoryHome }).catch(() => ({ raw: [], families: [] }));
+          const modelId = resolveEffectiveModelId(config.extractModelId, catalog);
+
+          const prompt = buildExtractionPrompt({
+            projectName,
+            workspacePath,
+            existingFiles,
+            turns: trimTurnsToBudget(turns),
+            sessionId: currentSessionId,
+            todayIso: new Date().toISOString().slice(0, 10),
+          });
+
+          const res = await runPrompt({ prompt, modelId, timeoutMs: 90_000 });
+          if (!res.ok) {
+            appendLog(stateDir, `extract error (model=${modelId}): ${res.error}`);
+            lastResult = { status: 'error', error: res.error };
+          } else {
+            const parsed = extractJsonObject(res.response);
+            if (!parsed) {
+              appendLog(stateDir, `extract unparseable response: ${res.response.slice(0, 200)}`);
+              lastResult = { status: 'error', error: 'Invalid JSON response from extractor' };
+            } else {
+              let stats = { upserted: 0, deleted: 0 };
+              if (!parsed.nothingToSave && Array.isArray(parsed.operations)) {
+                stats = applyOperations(memoryDir, parsed.operations, currentSessionId);
+                totalUpserted += stats.upserted;
+                totalDeleted += stats.deleted;
+              }
+
+              watermarks[currentSessionId] = maxStepIndex;
+              atomicWriteJson(watermarksPath, watermarks);
+              appendLog(
+                stateDir,
+                `extract ok session=${currentSessionId} model=${modelId} upserted=${stats.upserted} deleted=${stats.deleted} summary=${parsed.summary || 'nothingToSave'}`
+              );
+
+              // Track distinct sessions for Auto-Dream gate
+              const dreamStatePath = path.join(stateDir, 'dream-state.json');
+              const dreamState = readJsonSafe(dreamStatePath, {
+                lastDreamAtMs: 0,
+                sessionsSinceDream: [],
+                lastSummary: '',
+                lastError: '',
+              });
+              const sessionsSet = new Set(
+                Array.isArray(dreamState.sessionsSinceDream) ? dreamState.sessionsSinceDream : []
+              );
+              sessionsSet.add(currentSessionId);
+              dreamState.sessionsSinceDream = [...sessionsSet];
+              atomicWriteJson(dreamStatePath, dreamState);
+              shouldCheckDream = true;
+
+              lastResult = {
+                status: 'ok',
+                upserted: totalUpserted,
+                deleted: totalDeleted,
+                summary: parsed.summary || '',
+              };
+            }
+          }
+        }
       }
-      return { status: 'no-user-prose' };
+
+      // Check coalesced pending extraction request before releasing lock
+      if (!fs.existsSync(pendingPath)) break;
+      const pending = readJsonSafe(pendingPath, null);
+      try {
+        fs.unlinkSync(pendingPath);
+      } catch {
+        // Already removed.
+      }
+      if (!pending?.sessionId || !pending?.transcriptPath) break;
+      currentSessionId = pending.sessionId;
+      currentTranscriptPath = pending.transcriptPath;
     }
 
-    const existingFiles = listMemoryFiles(memoryDir).filter((f) => !f.isIndex);
-    const catalog = await fetchAgyModels({ memoryHome }).catch(() => ({ raw: [], families: [] }));
-    const modelId = resolveEffectiveModelId(config.extractModelId, catalog);
+    if (shouldCheckDream) {
+      const config = readConfig(memoryHome);
+      const dreamStatePath = path.join(stateDir, 'dream-state.json');
+      const dreamState = readJsonSafe(dreamStatePath, { lastDreamAtMs: 0, sessionsSinceDream: [] });
+      const hoursSince = (Date.now() - (dreamState.lastDreamAtMs || 0)) / 3_600_000;
+      const due =
+        Array.isArray(dreamState.sessionsSinceDream) &&
+        dreamState.sessionsSinceDream.length >= config.dreamMinSessions &&
+        (dreamState.lastDreamAtMs === 0 || hoursSince >= config.dreamIntervalHours);
 
-    const prompt = buildExtractionPrompt({
-      projectName,
-      workspacePath,
-      existingFiles,
-      turns: trimTurnsToBudget(turns),
-      sessionId,
-      todayIso: new Date().toISOString().slice(0, 10),
-    });
-
-    const res = await runAgyPrompt({ prompt, modelId, timeoutMs: 90_000 });
-    if (!res.ok) {
-      appendLog(stateDir, `extract error (model=${modelId}): ${res.error}`);
-      return { status: 'error', error: res.error };
+      if (due) {
+        await runDream({
+          projectDir,
+          projectName,
+          workspacePath,
+          force: false,
+          memoryHome,
+          runPrompt,
+          fetchModels,
+        });
+      }
     }
 
-    const parsed = extractJsonObject(res.response);
-    if (!parsed) {
-      appendLog(stateDir, `extract unparseable response: ${res.response.slice(0, 200)}`);
-      return { status: 'error', error: 'Invalid JSON response from extractor' };
-    }
-
-    let stats = { upserted: 0, deleted: 0 };
-    if (!parsed.nothingToSave && Array.isArray(parsed.operations)) {
-      stats = applyOperations(memoryDir, parsed.operations, sessionId);
-    }
-
-    watermarks[sessionId] = maxStepIndex;
-    atomicWriteJson(watermarksPath, watermarks);
-    appendLog(
-      stateDir,
-      `extract ok session=${sessionId} model=${modelId} upserted=${stats.upserted} deleted=${stats.deleted} summary=${parsed.summary || 'nothingToSave'}`
-    );
-
-    // Track distinct sessions for Auto-Dream gate
-    const dreamStatePath = path.join(stateDir, 'dream-state.json');
-    const dreamState = readJsonSafe(dreamStatePath, {
-      lastDreamAtMs: 0,
-      sessionsSinceDream: [],
-      lastSummary: '',
-      lastError: '',
-    });
-    const sessionsSet = new Set(Array.isArray(dreamState.sessionsSinceDream) ? dreamState.sessionsSinceDream : []);
-    sessionsSet.add(sessionId);
-    dreamState.sessionsSinceDream = [...sessionsSet];
-    atomicWriteJson(dreamStatePath, dreamState);
-
-    const hoursSince = (Date.now() - (dreamState.lastDreamAtMs || 0)) / 3_600_000;
-    const due =
-      dreamState.sessionsSinceDream.length >= config.dreamMinSessions &&
-      (dreamState.lastDreamAtMs === 0 || hoursSince >= config.dreamIntervalHours);
-
-    if (due) {
-      await runDream({ projectDir, projectName, workspacePath, force: false, memoryHome });
-    }
-
-    return { status: 'ok', ...stats, summary: parsed.summary || '' };
+    return lastResult;
   } finally {
     releaseLock(lockPath);
   }
 }
 
-export async function runDream({ projectDir, projectName, workspacePath, force = false, memoryHome = getMemoryHome() }) {
+export async function runDream({
+  projectDir,
+  projectName,
+  workspacePath,
+  force = false,
+  memoryHome = getMemoryHome(),
+  runPrompt = runAgyPrompt,
+  fetchModels = fetchAgyModels,
+}) {
   const memoryDir = path.join(projectDir, 'memory');
   const stateDir = path.join(projectDir, '.state');
   const historyDir = path.join(projectDir, '.history');
@@ -270,7 +352,7 @@ export async function runDream({ projectDir, projectName, workspacePath, force =
       }
     }
 
-    const catalog = await fetchAgyModels({ memoryHome }).catch(() => ({ raw: [], families: [] }));
+    const catalog = await fetchModels({ memoryHome }).catch(() => ({ raw: [], families: [] }));
     const configuredModel =
       config.dreamSeparateModel && config.dreamModelId ? config.dreamModelId : config.extractModelId;
     const modelId = resolveEffectiveModelId(configuredModel, catalog);
@@ -286,7 +368,7 @@ export async function runDream({ projectDir, projectName, workspacePath, force =
         : 0,
     });
 
-    const res = await runAgyPrompt({ prompt, modelId, timeoutMs: 150_000 });
+    const res = await runPrompt({ prompt, modelId, timeoutMs: 150_000 });
     if (!res.ok) {
       dreamState.lastError = res.error;
       atomicWriteJson(dreamStatePath, dreamState);

@@ -71,15 +71,30 @@ Otherwise return:
 \`\`\``;
 }
 
+const MAX_DREAM_INPUT_CHARS = 80_000;
+const MAX_DREAM_FILE_CHARS = 6_000;
+
 export function buildDreamPrompt({ projectName, workspacePath, memoryFilesWithContent, agentsMdContent, todayIso, recentSessionCount }) {
+  const fileBlocks = [];
+  let totalChars = 0;
+  let omittedCount = 0;
+  for (const f of memoryFilesWithContent) {
+    const trimmedContent =
+      f.content.length > MAX_DREAM_FILE_CHARS
+        ? `${f.content.slice(0, MAX_DREAM_FILE_CHARS)}\n...(truncated at ${MAX_DREAM_FILE_CHARS} chars)`
+        : f.content;
+    const block = `### FILE: ${f.filename} (updated: ${f.updatedAt})\n\`\`\`markdown\n${trimmedContent}\n\`\`\``;
+    if (totalChars + block.length > MAX_DREAM_INPUT_CHARS && fileBlocks.length > 0) {
+      omittedCount++;
+      continue;
+    }
+    fileBlocks.push(block);
+    totalChars += block.length;
+  }
   const filesBlock =
-    memoryFilesWithContent.length > 0
-      ? memoryFilesWithContent
-          .map(
-            (f) =>
-              `### FILE: ${f.filename} (updated: ${f.updatedAt})\n\`\`\`markdown\n${f.content}\n\`\`\``
-          )
-          .join('\n\n')
+    fileBlocks.length > 0
+      ? fileBlocks.join('\n\n') +
+        (omittedCount > 0 ? `\n\n_(Note: ${omittedCount} older memory files omitted to stay within Dream prompt budget; do not delete omitted files.)_` : '')
       : '(no memory files yet)';
 
   const agentsBlock = agentsMdContent
