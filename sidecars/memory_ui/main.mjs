@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -25,7 +25,6 @@ import { runDream } from '../../src/worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INJECT_SCRIPT_PATH = path.join(__dirname, 'settings-inject.js');
-const INJECT_SCRIPT_VERSION = '1.1.0';
 
 function readRecentWorkerLogs(stateDir, limit = 20) {
   const logPath = path.join(stateDir, 'worker.log');
@@ -422,10 +421,12 @@ async function injectIntoAntigravityWindows(apiUrl, token) {
     return;
   }
 
+  const scriptVersion = createHash('sha256').update(scriptBody).digest('hex').slice(0, 12);
+
   const bootstrap = `(() => {
     const targetApi = ${JSON.stringify(apiUrl)};
     const targetToken = ${JSON.stringify(token)};
-    const targetVersion = ${JSON.stringify(INJECT_SCRIPT_VERSION)};
+    const targetVersion = ${JSON.stringify(scriptVersion)};
     if (
       window.__AG_MEM_MOUNTED__ &&
       window.__AG_MEM_VERSION__ === targetVersion &&

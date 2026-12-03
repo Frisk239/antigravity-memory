@@ -23,6 +23,13 @@
     reference: { label: '参考', bg: 'rgba(192,132,252,0.14)', fg: '#a855f7' },
   };
 
+  const NEW_TYPE_OPTIONS = [
+    { value: 'project', label: 'project（项目）', desc: '项目架构、约定、关键决策与长期事实' },
+    { value: 'feedback', label: 'feedback（规范）', desc: '用户纠错、流程红线与操作准则' },
+    { value: 'user', label: 'user（偏好）', desc: '沟通风格、角色背景与个人习惯' },
+    { value: 'reference', label: 'reference（参考）', desc: '测试环境、文档入口与外部资源指针' },
+  ];
+
   const ICONS = {
     refresh:
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
@@ -42,6 +49,8 @@
       '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
     chevron:
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    check:
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   };
 
   // Tear down any previous injected version cleanly before re-mounting.
@@ -66,6 +75,7 @@
     activeExtractModelId: '',
     activeDreamModelId: '',
     selectedProjectId: '',
+    selectedSnapshotId: '',
     files: [],
     dreamState: {},
     snapshots: [],
@@ -77,6 +87,11 @@
     busy: false,
     toast: '',
     showNewModal: false,
+    newTitle: '',
+    newType: 'project',
+    newDesc: '',
+    newBody: '',
+    openDropdown: null,
   };
 
   const boundDialogs = new Map();
@@ -129,11 +144,17 @@
         opacity: 0.74 !important;
       }
       #${PANE_ID} {
+        --agmem-popover-bg: #181a1f;
+        --agmem-popover-border: rgba(255, 255, 255, 0.12);
+        --agmem-popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
+        --agmem-item-hover: rgba(255, 255, 255, 0.07);
+        --agmem-item-active: rgba(255, 255, 255, 0.11);
         display: none;
         flex-direction: column;
-        gap: 14px;
-        padding: 4px 8px 28px;
+        gap: 16px;
+        padding: 26px 32px 38px;
         width: 100%;
+        max-width: 760px;
         box-sizing: border-box;
         color: var(--foreground, inherit);
         color-scheme: inherit;
@@ -142,28 +163,33 @@
       #${PANE_ID}.ag-mem-visible { display: flex; }
       #${PANE_ID} .ag-mem-header {
         display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-right: 44px;
+        margin-bottom: 2px;
+      }
+      #${PANE_ID} .ag-mem-header-top {
+        display: flex;
         align-items: center;
         gap: 10px;
-        padding-right: 48px;
-        min-height: 28px;
       }
-      #${PANE_ID} .ag-mem-h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+      #${PANE_ID} .ag-mem-h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -0.01em; line-height: 1.3; }
       #${PANE_ID} .ag-mem-pill {
         font-size: 11px;
         padding: 2px 8px;
         border-radius: 999px;
         border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
         background: rgba(128, 128, 128, 0.08);
-        opacity: 0.78;
+        opacity: 0.76;
       }
       #${PANE_ID} .ag-mem-card {
         border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
         border-radius: 10px;
-        background: rgba(128, 128, 128, 0.055);
-        padding: 13px 15px;
+        background: rgba(128, 128, 128, 0.05);
+        padding: 14px 16px;
       }
       #${PANE_ID} .ag-mem-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-      #${PANE_ID} .ag-mem-muted { font-size: 12px; opacity: 0.66; line-height: 1.45; }
+      #${PANE_ID} .ag-mem-muted { font-size: 12px; opacity: 0.64; line-height: 1.48; }
       #${PANE_ID} .ag-mem-switch {
         position: relative; width: 38px; height: 22px; border-radius: 999px; border: 0;
         background: rgba(128, 128, 128, 0.35); cursor: pointer; flex-shrink: 0;
@@ -175,19 +201,21 @@
         border-radius: 50%; background: #fff; transition: transform 150ms ease;
       }
       #${PANE_ID} .ag-mem-switch[aria-checked="true"]::after { transform: translateX(16px); }
-      #${PANE_ID} .ag-mem-select, #${PANE_ID} .ag-mem-input {
-        height: 31px; padding: 0 10px; border-radius: 7px;
-        border: 1px solid var(--border, rgba(128, 128, 128, 0.26));
-        background: rgba(128, 128, 128, 0.08);
+      #${PANE_ID} .ag-mem-input {
+        height: 32px; padding: 0 10px; border-radius: 8px;
+        border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+        background: rgba(128, 128, 128, 0.07);
         color: inherit; font-size: 12.5px; outline: none;
         box-sizing: border-box;
+        transition: border-color 120ms ease, background-color 120ms ease;
       }
-      #${PANE_ID} .ag-mem-select:focus, #${PANE_ID} .ag-mem-input:focus {
+      #${PANE_ID} .ag-mem-input:focus {
         border-color: rgba(59, 130, 246, 0.65);
+        background: rgba(128, 128, 128, 0.1);
       }
-      #${PANE_ID} .ag-mem-select option {
-        background-color: var(--background, Canvas);
-        color: var(--foreground, CanvasText);
+      #${PANE_ID} .ag-mem-num {
+        width: 50px; height: 25px; padding: 0 6px; margin: 0 4px; text-align: center;
+        border-radius: 6px; font-size: 12px;
       }
       #${PANE_ID} .ag-mem-search-wrap {
         position: relative;
@@ -198,24 +226,146 @@
         position: absolute;
         left: 9px;
         display: inline-flex;
-        opacity: 0.52;
+        opacity: 0.5;
         pointer-events: none;
       }
       #${PANE_ID} .ag-mem-search-wrap .ag-mem-input {
         padding-left: 28px;
-        width: 190px;
+        width: 196px;
+      }
+      /* Custom Antigravity-native Popover Dropdown */
+      #${PANE_ID} .ag-mem-dd {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+      #${PANE_ID} .ag-mem-dd.full { width: 100%; max-width: 340px; }
+      #${PANE_ID} .ag-mem-dd-trigger {
+        display: inline-flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        height: 32px;
+        min-width: 84px;
+        padding: 0 10px 0 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+        background: rgba(128, 128, 128, 0.08);
+        color: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+        box-sizing: border-box;
+        transition: background-color 120ms ease, border-color 120ms ease;
+      }
+      #${PANE_ID} .ag-mem-dd.full .ag-mem-dd-trigger { width: 100%; }
+      #${PANE_ID} .ag-mem-dd.sm .ag-mem-dd-trigger { height: 28px; font-size: 11.5px; padding: 0 8px 0 9px; }
+      #${PANE_ID} .ag-mem-dd-trigger:hover {
+        background: rgba(128, 128, 128, 0.14);
+        border-color: rgba(128, 128, 128, 0.36);
+      }
+      #${PANE_ID} .ag-mem-dd.open .ag-mem-dd-trigger {
+        background: rgba(128, 128, 128, 0.16);
+        border-color: rgba(128, 128, 128, 0.45);
+      }
+      #${PANE_ID} .ag-mem-dd-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #${PANE_ID} .ag-mem-dd-chev {
+        display: inline-flex;
+        flex-shrink: 0;
+        opacity: 0.6;
+        transition: transform 140ms ease;
+      }
+      #${PANE_ID} .ag-mem-dd.open .ag-mem-dd-chev { transform: rotate(180deg); opacity: 0.9; }
+      #${PANE_ID} .ag-mem-dd-menu {
+        position: absolute;
+        top: calc(100% + 6px);
+        z-index: 9999;
+        min-width: 176px;
+        max-width: 340px;
+        max-height: 270px;
+        overflow-y: auto;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid var(--agmem-popover-border);
+        background: var(--agmem-popover-bg);
+        box-shadow: var(--agmem-popover-shadow);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        box-sizing: border-box;
+      }
+      #${PANE_ID} .ag-mem-dd-menu.align-right { right: 0; left: auto; }
+      #${PANE_ID} .ag-mem-dd-menu.align-left { left: 0; right: auto; min-width: 260px; max-width: 390px; }
+      #${PANE_ID} .ag-mem-dd-menu::-webkit-scrollbar { width: 6px; }
+      #${PANE_ID} .ag-mem-dd-menu::-webkit-scrollbar-thumb {
+        background: rgba(128, 128, 128, 0.3);
+        border-radius: 999px;
+      }
+      #${PANE_ID} .ag-mem-dd-opt {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        box-sizing: border-box;
+        transition: background-color 100ms ease;
+      }
+      #${PANE_ID} .ag-mem-dd-opt:hover { background: var(--agmem-item-hover); }
+      #${PANE_ID} .ag-mem-dd-opt.selected { background: var(--agmem-item-active); }
+      #${PANE_ID} .ag-mem-dd-opt-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+      }
+      #${PANE_ID} .ag-mem-dd-opt-title {
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.35;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #${PANE_ID} .ag-mem-dd-opt-desc {
+        font-size: 11px;
+        opacity: 0.56;
+        line-height: 1.35;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #${PANE_ID} .ag-mem-dd-check {
+        display: inline-flex;
+        flex-shrink: 0;
+        opacity: 0.92;
       }
       #${PANE_ID} .ag-mem-btn {
-        height: 30px; padding: 0 10px; border-radius: 7px;
-        border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
-        background: rgba(128, 128, 128, 0.09);
+        height: 31px; padding: 0 11px; border-radius: 8px;
+        border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+        background: rgba(128, 128, 128, 0.08);
         color: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
         transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
       }
-      #${PANE_ID} .ag-mem-btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.18); }
+      #${PANE_ID} .ag-mem-btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.16); }
       #${PANE_ID} .ag-mem-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-      #${PANE_ID} .ag-mem-btn.icon-only { width: 30px; padding: 0; }
+      #${PANE_ID} .ag-mem-btn.icon-only { width: 32px; height: 32px; padding: 0; }
       #${PANE_ID} .ag-mem-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
       #${PANE_ID} .ag-mem-btn.primary:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; }
       #${PANE_ID} .ag-mem-btn.danger { color: #ef4444; border-color: rgba(239, 68, 68, 0.35); }
@@ -232,7 +382,7 @@
         justify-content: space-between;
         gap: 8px;
         flex-wrap: wrap;
-        padding: 0 2px;
+        padding: 2px 2px 0;
       }
       #${PANE_ID} .ag-mem-section-title { font-size: 12.5px; font-weight: 600; opacity: 0.85; }
       #${PANE_ID} .ag-mem-list {
@@ -243,7 +393,7 @@
       }
       #${PANE_ID} .ag-mem-item {
         display: flex; align-items: center; justify-content: space-between; gap: 10px;
-        padding: 10px 13px; border-bottom: 1px solid rgba(128, 128, 128, 0.13);
+        padding: 11px 14px; border-bottom: 1px solid rgba(128, 128, 128, 0.13);
         cursor: pointer; transition: background-color 120ms ease;
       }
       #${PANE_ID} .ag-mem-item:last-child { border-bottom: 0; }
@@ -257,7 +407,7 @@
         font-size: 12px; line-height: 1.55; resize: vertical; box-sizing: border-box;
       }
       #${PANE_ID} .ag-mem-toast {
-        font-size: 12px; padding: 7px 11px; border-radius: 7px;
+        font-size: 12px; padding: 8px 12px; border-radius: 8px;
         background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.34);
       }
       #${PANE_ID} .ag-mem-log-toggle {
@@ -291,6 +441,47 @@
       #${PANE_ID} .ag-mem-log-line.warn { color: #f59e0b; }
     `;
     document.head.appendChild(style);
+  }
+
+  function parseRgb(bg) {
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/.exec(bg || '');
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    if (a === 0) return null;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+  }
+
+  function syncThemeSurface(dlg, pane) {
+    if (!dlg || !pane) return;
+    let rgb = null;
+    let cur = dlg;
+    while (cur && cur instanceof Element) {
+      try {
+        rgb = parseRgb(window.getComputedStyle(cur).backgroundColor);
+        if (rgb) break;
+      } catch {
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    if (!rgb) return;
+    const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+    if (lum < 0.5) {
+      const pr = Math.min(255, rgb.r + 10);
+      const pg = Math.min(255, rgb.g + 10);
+      const pb = Math.min(255, rgb.b + 13);
+      pane.style.setProperty('--agmem-popover-bg', `rgb(${pr}, ${pg}, ${pb})`);
+      pane.style.setProperty('--agmem-popover-border', 'rgba(255, 255, 255, 0.12)');
+      pane.style.setProperty('--agmem-popover-shadow', '0 14px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.3)');
+      pane.style.setProperty('--agmem-item-hover', 'rgba(255, 255, 255, 0.07)');
+      pane.style.setProperty('--agmem-item-active', 'rgba(255, 255, 255, 0.11)');
+    } else {
+      pane.style.setProperty('--agmem-popover-bg', '#ffffff');
+      pane.style.setProperty('--agmem-popover-border', 'rgba(15, 23, 42, 0.12)');
+      pane.style.setProperty('--agmem-popover-shadow', '0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)');
+      pane.style.setProperty('--agmem-item-hover', 'rgba(15, 23, 42, 0.05)');
+      pane.style.setProperty('--agmem-item-active', 'rgba(15, 23, 42, 0.09)');
+    }
   }
 
   function formatDate(iso) {
@@ -334,27 +525,84 @@
     return { family: first.family, effort: firstEff.effort, id: firstEff.id };
   }
 
+  function renderDropdown({
+    id,
+    value,
+    options,
+    placeholder = '请选择',
+    align = 'right',
+    full = false,
+    small = false,
+    leadingIcon = '',
+    disabled = false,
+  }) {
+    const isOpen = state.openDropdown === id && !disabled;
+    const selected = options.find((o) => o.value === value) || options[0] || null;
+    const triggerLabel = selected ? selected.triggerLabel || selected.label : placeholder;
+    const classes = ['ag-mem-dd', isOpen ? 'open' : '', full ? 'full' : '', small ? 'sm' : '']
+      .filter(Boolean)
+      .join(' ');
+    const menuHtml = isOpen
+      ? `<div class="ag-mem-dd-menu ${align === 'left' ? 'align-left' : 'align-right'}" role="listbox">
+          ${
+            options.length === 0
+              ? `<div class="ag-mem-muted" style="padding:10px 12px;text-align:center">${escapeHtml(placeholder)}</div>`
+              : options
+                  .map((o) => {
+                    const isSel = o.value === value;
+                    return `
+                      <button type="button" class="ag-mem-dd-opt ${isSel ? 'selected' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-agmem-dd-pick="${escapeHtml(id)}" data-agmem-dd-val="${escapeHtml(o.value)}">
+                        <span class="ag-mem-dd-opt-text">
+                          <span class="ag-mem-dd-opt-title">${escapeHtml(o.label)}</span>
+                          ${o.desc ? `<span class="ag-mem-dd-opt-desc" title="${escapeHtml(o.desc)}">${escapeHtml(o.desc)}</span>` : ''}
+                        </span>
+                        ${isSel ? `<span class="ag-mem-dd-check">${ICONS.check}</span>` : ''}
+                      </button>`;
+                  })
+                  .join('')
+          }
+        </div>`
+      : '';
+
+    return `
+      <div class="${classes}" data-agmem-dd="${escapeHtml(id)}">
+        <button type="button" class="ag-mem-dd-trigger" data-agmem-dd-toggle="${escapeHtml(id)}" aria-expanded="${isOpen ? 'true' : 'false'}" ${disabled ? 'disabled' : ''}>
+          <span class="ag-mem-dd-label">${leadingIcon ? `<span style="display:inline-flex;opacity:0.72;flex-shrink:0">${leadingIcon}</span>` : ''}<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(triggerLabel)}</span></span>
+          <span class="ag-mem-dd-chev">${ICONS.chevron}</span>
+        </button>
+        ${menuHtml}
+      </div>`;
+  }
+
   function renderLinkedModelSelectors(prefix, selectedModelId, families) {
     if (!families || families.length === 0) {
       return `<span class="ag-mem-muted">未获取到 agy 模型列表</span>`;
     }
     const cur = findFamilyAndEffort(selectedModelId, families);
     const curFam = families.find((f) => f.family === cur.family) || families[0];
-    const famOpts = families
-      .map(
-        (f) =>
-          `<option value="${escapeHtml(f.family)}" ${f.family === curFam.family ? 'selected' : ''}>${escapeHtml(f.family)}</option>`
-      )
-      .join('');
-    const effOpts = (curFam.efforts || [])
-      .map(
-        (e) =>
-          `<option value="${escapeHtml(e.id)}" ${e.id === cur.id ? 'selected' : ''}>${escapeHtml(e.effort)}</option>`
-      )
-      .join('');
+    const famOptions = families.map((f) => ({
+      value: f.family,
+      label: f.family,
+      desc: f.efforts.map((e) => e.effort).join(' / '),
+    }));
+    const effOptions = (curFam.efforts || []).map((e) => ({
+      value: e.id,
+      label: e.effort,
+      desc: e.id,
+    }));
     return `
-      <select class="ag-mem-select" data-agmem-family="${prefix}">${famOpts}</select>
-      <select class="ag-mem-select" data-agmem-effort="${prefix}">${effOpts}</select>
+      ${renderDropdown({
+        id: `${prefix}-family`,
+        value: curFam.family,
+        options: famOptions,
+        align: 'right',
+      })}
+      ${renderDropdown({
+        id: `${prefix}-effort`,
+        value: cur.id,
+        options: effOptions,
+        align: 'right',
+      })}
     `;
   }
 
@@ -387,6 +635,9 @@
     state.files = data.files || [];
     state.dreamState = data.dreamState || {};
     state.snapshots = data.snapshots || [];
+    if (!state.snapshots.some((s) => s.id === state.selectedSnapshotId)) {
+      state.selectedSnapshotId = state.snapshots[0]?.id || '';
+    }
     if (state.showLogs) {
       await loadProjectLogs(projectId);
     }
@@ -413,6 +664,7 @@
         state.files = [];
         state.dreamState = {};
         state.snapshots = [];
+        state.selectedSnapshotId = '';
         state.logs = [];
       }
     } catch (err) {
@@ -446,28 +698,31 @@
         (f.description || '').toLowerCase().includes(q)
     );
 
-    const projectOptions =
-      state.projects.length > 0
-        ? state.projects
-            .map((p) => {
-              const suffix = p.workspacePath ? ` — ${p.workspacePath}` : '';
-              return `<option value="${escapeHtml(p.id)}" ${p.id === state.selectedProjectId ? 'selected' : ''}>${escapeHtml(p.name)} (${p.fileCount})${escapeHtml(suffix)}</option>`;
-            })
-            .join('')
-        : `<option value="">暂无已记录项目（开启任意工作区对话后自动创建）</option>`;
+    const projectDropdownOptions = state.projects.map((p) => ({
+      value: p.id,
+      triggerLabel: `${p.name} (${p.fileCount})`,
+      label: `${p.name} (${p.fileCount})`,
+      desc: p.workspacePath || '未归属工作区会话',
+    }));
+
+    const snapshotDropdownOptions = (state.snapshots || []).map((s) => ({
+      value: s.id,
+      triggerLabel: s.id,
+      label: s.id,
+      desc: `${s.fileCount} 个记忆文件`,
+    }));
 
     const dreamSummary = state.dreamState?.lastSummary
       ? `上次 Dream（${formatDate(state.dreamState.lastDreamAt)}）：${state.dreamState.lastSummary}`
       : '尚未执行过 Dream 睡眠整理';
 
-    const snapshotOpts = (state.snapshots || [])
-      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${s.fileCount} 文件)</option>`)
-      .join('');
-
     pane.innerHTML = `
       <div class="ag-mem-header">
-        <h2 class="ag-mem-h1">记忆</h2>
-        <span class="ag-mem-pill">工作区物理隔离</span>
+        <div class="ag-mem-header-top">
+          <h2 class="ag-mem-h1">记忆</h2>
+          <span class="ag-mem-pill">工作区物理隔离</span>
+        </div>
+        <div class="ag-mem-muted">管理各工作区的长期上下文记忆、后台增量蒸馏模型与 Dream 睡眠整理策略。</div>
       </div>
 
       ${state.toast ? `<div class="ag-mem-toast">${escapeHtml(state.toast)}</div>` : ''}
@@ -482,7 +737,7 @@
         </div>
       </div>
 
-      <div class="ag-mem-card" style="display:flex;flex-direction:column;gap:10px">
+      <div class="ag-mem-card" style="display:flex;flex-direction:column;gap:12px">
         <div class="ag-mem-row">
           <div style="font-size:13px;font-weight:600">蒸馏模型与思考强度</div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -501,12 +756,12 @@
               : `<span class="ag-mem-muted">当前 Dream 共用蒸馏模型</span>`
           }
         </div>
-        <div class="ag-mem-row" style="padding-top:6px;border-top:1px solid rgba(128,128,128,0.14)">
+        <div class="ag-mem-row" style="padding-top:8px;border-top:1px solid rgba(128,128,128,0.14)">
           <div class="ag-mem-muted">
             自动 Dream 门控：每
-            <input type="number" min="1" max="720" value="${cfg.dreamIntervalHours}" data-agmem-cfg="dreamIntervalHours" class="ag-mem-input" style="width:52px;height:24px;padding:0 6px;margin:0 4px" />
+            <input type="number" min="1" max="720" value="${cfg.dreamIntervalHours}" data-agmem-cfg="dreamIntervalHours" class="ag-mem-input ag-mem-num" />
             小时且新增
-            <input type="number" min="1" max="100" value="${cfg.dreamMinSessions}" data-agmem-cfg="dreamMinSessions" class="ag-mem-input" style="width:46px;height:24px;padding:0 6px;margin:0 4px" />
+            <input type="number" min="1" max="100" value="${cfg.dreamMinSessions}" data-agmem-cfg="dreamMinSessions" class="ag-mem-input ag-mem-num" />
             个会话
           </div>
           <button class="ag-mem-btn primary" data-agmem-action="run-dream" ${!currentProject || state.busy ? 'disabled' : ''}>${ICONS.sparkle}<span>立即睡眠整理 (Dream)</span></button>
@@ -518,8 +773,17 @@
           ? `<div class="ag-mem-card ag-mem-muted">工作区记忆当前已关闭，打开上方开关即可管理项目记忆文件。</div>`
           : `
         <div class="ag-mem-row">
-          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px">
-            <select class="ag-mem-select" data-agmem-action="select-project" style="max-width:340px;width:100%">${projectOptions}</select>
+          <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px">
+            ${renderDropdown({
+              id: 'project',
+              value: state.selectedProjectId,
+              options: projectDropdownOptions,
+              placeholder: '暂无已记录项目（开启任意对话后自动创建）',
+              align: 'left',
+              full: true,
+              leadingIcon: ICONS.folder,
+              disabled: projectDropdownOptions.length === 0,
+            })}
             <span class="ag-mem-muted" style="white-space:nowrap">${state.files.length} 条记忆</span>
           </div>
           <div class="ag-mem-search-wrap">
@@ -533,14 +797,20 @@
             <span class="ag-mem-section-title">文件</span>
             ${
               currentProject
-                ? `<span class="ag-mem-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px" title="${escapeHtml(dreamSummary)}">${escapeHtml(dreamSummary)}</span>`
+                ? `<span class="ag-mem-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px" title="${escapeHtml(dreamSummary)}">${escapeHtml(dreamSummary)}</span>`
                 : ''
             }
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${
               currentProject && state.snapshots.length > 0
-                ? `<select class="ag-mem-select" id="ag-mem-snap-select" style="height:28px;font-size:11.5px">${snapshotOpts}</select>
+                ? `${renderDropdown({
+                    id: 'snapshot',
+                    value: state.selectedSnapshotId,
+                    options: snapshotDropdownOptions,
+                    align: 'right',
+                    small: true,
+                  })}
                    <button class="ag-mem-btn" style="height:28px;font-size:11.5px" data-agmem-action="restore-snap" title="恢复选中快照">${ICONS.history}<span>恢复</span></button>`
                 : ''
             }
@@ -552,19 +822,19 @@
 
         ${
           state.showNewModal
-            ? `<div class="ag-mem-card" style="display:flex;flex-direction:column;gap:8px">
+            ? `<div class="ag-mem-card" style="display:flex;flex-direction:column;gap:9px">
                 <div style="font-weight:600;font-size:13px">新建项目记忆</div>
-                <div class="ag-mem-row" style="gap:8px">
-                  <input class="ag-mem-input" id="ag-mem-new-title" placeholder="标题（如：测试环境规范）" style="flex:1" />
-                  <select class="ag-mem-select" id="ag-mem-new-type">
-                    <option value="project">project（项目）</option>
-                    <option value="feedback">feedback（规范）</option>
-                    <option value="user">user（偏好）</option>
-                    <option value="reference">reference（参考）</option>
-                  </select>
+                <div class="ag-mem-row" style="gap:8px;flex-wrap:nowrap">
+                  <input class="ag-mem-input" id="ag-mem-new-title" value="${escapeHtml(state.newTitle)}" placeholder="标题（如：测试环境规范）" style="flex:1;min-width:0" />
+                  ${renderDropdown({
+                    id: 'new-type',
+                    value: state.newType,
+                    options: NEW_TYPE_OPTIONS,
+                    align: 'right',
+                  })}
                 </div>
-                <input class="ag-mem-input" id="ag-mem-new-desc" placeholder="一句话摘要（显示在 MEMORY.md 中，≤140字）" style="width:100%" />
-                <textarea class="ag-mem-editor" id="ag-mem-new-body" style="min-height:110px" placeholder="正文内容（建议写清 Why 与 How to apply）..."></textarea>
+                <input class="ag-mem-input" id="ag-mem-new-desc" value="${escapeHtml(state.newDesc)}" placeholder="一句话摘要（显示在 MEMORY.md 中，≤140字）" style="width:100%" />
+                <textarea class="ag-mem-editor" id="ag-mem-new-body" style="min-height:110px" placeholder="正文内容（建议写清 Why 与 How to apply）...">${escapeHtml(state.newBody)}</textarea>
                 <div class="ag-mem-row" style="justify-content:flex-end;gap:8px">
                   <button class="ag-mem-btn" data-agmem-action="cancel-new">取消</button>
                   <button class="ag-mem-btn primary" data-agmem-action="create-file">保存记忆</button>
@@ -593,7 +863,7 @@
             : `<div class="ag-mem-list">
                 ${
                   filteredFiles.length === 0
-                    ? `<div style="padding:22px;text-align:center" class="ag-mem-muted">当前项目暂无记忆文件</div>`
+                    ? `<div style="padding:24px;text-align:center" class="ag-mem-muted">当前项目暂无记忆文件</div>`
                     : filteredFiles
                         .map((f) => {
                           const t = TYPE_LABELS[f.type] || TYPE_LABELS.project;
@@ -622,7 +892,7 @@
 
         ${
           currentProject
-            ? `<div class="ag-mem-card" style="padding:10px 14px">
+            ? `<div class="ag-mem-card" style="padding:11px 15px">
                 <button class="ag-mem-log-toggle" data-agmem-action="toggle-logs">
                   <span>后台活动日志${state.showLogs ? `（最近 ${state.logs.length} 条）` : ''}</span>
                   <span class="ag-mem-chevron ${state.showLogs ? 'open' : ''}">${ICONS.chevron}</span>
@@ -653,7 +923,92 @@
     bindPaneEvents(pane);
   }
 
+  function snapshotNewModalDraft(pane) {
+    const titleEl = pane.querySelector('#ag-mem-new-title');
+    const descEl = pane.querySelector('#ag-mem-new-desc');
+    const bodyEl = pane.querySelector('#ag-mem-new-body');
+    if (titleEl) state.newTitle = titleEl.value;
+    if (descEl) state.newDesc = descEl.value;
+    if (bodyEl) state.newBody = bodyEl.value;
+  }
+
+  async function handleDropdownPick(id, val) {
+    state.openDropdown = null;
+    try {
+      if (id === 'extract-family' || id === 'dream-family') {
+        const cfgKey = id === 'extract-family' ? 'extractModelId' : 'dreamModelId';
+        const fam = (state.models?.families || []).find((f) => f.family === val);
+        const nextId = fam?.efforts?.[0]?.id || '';
+        if (!nextId) return renderPane();
+        const res = await apiFetch('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({ [cfgKey]: nextId }),
+        });
+        state.config = res.config;
+        renderPane();
+        return;
+      }
+      if (id === 'extract-effort' || id === 'dream-effort') {
+        const cfgKey = id === 'extract-effort' ? 'extractModelId' : 'dreamModelId';
+        const res = await apiFetch('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({ [cfgKey]: val }),
+        });
+        state.config = res.config;
+        showToast(`已切换模型为 ${val}`);
+        return;
+      }
+      if (id === 'project') {
+        state.selectedProjectId = val;
+        state.activeFile = null;
+        if (state.selectedProjectId) await loadProjectFiles(state.selectedProjectId);
+        renderPane();
+        return;
+      }
+      if (id === 'snapshot') {
+        state.selectedSnapshotId = val;
+        renderPane();
+        return;
+      }
+      if (id === 'new-type') {
+        state.newType = val;
+        renderPane();
+      }
+    } catch (err) {
+      showToast(`切换失败: ${err.message}`);
+    }
+  }
+
   function bindPaneEvents(pane) {
+    pane.querySelectorAll('[data-agmem-dd-toggle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        snapshotNewModalDraft(pane);
+        const id = btn.getAttribute('data-agmem-dd-toggle');
+        state.openDropdown = state.openDropdown === id ? null : id;
+        renderPane();
+      });
+    });
+
+    pane.querySelectorAll('[data-agmem-dd-pick]').forEach((opt) => {
+      opt.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        snapshotNewModalDraft(pane);
+        const id = opt.getAttribute('data-agmem-dd-pick');
+        const val = opt.getAttribute('data-agmem-dd-val') || '';
+        void handleDropdownPick(id, val);
+      });
+    });
+
+    const newTitleEl = pane.querySelector('#ag-mem-new-title');
+    if (newTitleEl) newTitleEl.addEventListener('input', (e) => (state.newTitle = e.target.value));
+    const newDescEl = pane.querySelector('#ag-mem-new-desc');
+    if (newDescEl) newDescEl.addEventListener('input', (e) => (state.newDesc = e.target.value));
+    const newBodyEl = pane.querySelector('#ag-mem-new-body');
+    if (newBodyEl) newBodyEl.addEventListener('input', (e) => (state.newBody = e.target.value));
+
     pane.querySelectorAll('[data-agmem-action]').forEach((el) => {
       const act = el.getAttribute('data-agmem-action');
       if (act === 'search') {
@@ -665,15 +1020,6 @@
             next.focus();
             next.setSelectionRange(state.search.length, state.search.length);
           }
-        });
-        return;
-      }
-      if (act === 'select-project') {
-        el.addEventListener('change', async (e) => {
-          state.selectedProjectId = e.target.value;
-          state.activeFile = null;
-          if (state.selectedProjectId) await loadProjectFiles(state.selectedProjectId);
-          renderPane();
         });
         return;
       }
@@ -689,6 +1035,7 @@
         return;
       }
       el.addEventListener('click', async () => {
+        state.openDropdown = null;
         try {
           if (act === 'refresh') return loadAll(false);
           if (act === 'refresh-models') {
@@ -720,6 +1067,10 @@
           if (act === 'new-file') {
             state.showNewModal = true;
             state.activeFile = null;
+            state.newTitle = '';
+            state.newType = 'project';
+            state.newDesc = '';
+            state.newBody = '';
             renderPane();
             return;
           }
@@ -729,10 +1080,11 @@
             return;
           }
           if (act === 'create-file' && state.selectedProjectId) {
-            const title = pane.querySelector('#ag-mem-new-title')?.value?.trim();
-            const type = pane.querySelector('#ag-mem-new-type')?.value || 'project';
-            const desc = pane.querySelector('#ag-mem-new-desc')?.value?.trim() || '';
-            const body = pane.querySelector('#ag-mem-new-body')?.value || '';
+            snapshotNewModalDraft(pane);
+            const title = state.newTitle.trim();
+            const type = state.newType || 'project';
+            const desc = state.newDesc.trim();
+            const body = state.newBody || '';
             if (!title) return showToast('请填写标题');
             await apiFetch(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/file`, {
               method: 'POST',
@@ -781,7 +1133,7 @@
             return;
           }
           if (act === 'restore-snap' && state.selectedProjectId) {
-            const snapId = pane.querySelector('#ag-mem-snap-select')?.value;
+            const snapId = state.selectedSnapshotId;
             if (!snapId) return;
             await apiFetch(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/restore`, {
               method: 'POST',
@@ -796,35 +1148,6 @@
         }
       });
     });
-
-    for (const prefix of ['extract', 'dream']) {
-      const famEl = pane.querySelector(`[data-agmem-family="${prefix}"]`);
-      const effEl = pane.querySelector(`[data-agmem-effort="${prefix}"]`);
-      const cfgKey = prefix === 'extract' ? 'extractModelId' : 'dreamModelId';
-      if (famEl) {
-        famEl.addEventListener('change', async (e) => {
-          const fam = (state.models?.families || []).find((f) => f.family === e.target.value);
-          const nextId = fam?.efforts?.[0]?.id || '';
-          if (!nextId) return;
-          const res = await apiFetch('/api/config', {
-            method: 'POST',
-            body: JSON.stringify({ [cfgKey]: nextId }),
-          });
-          state.config = res.config;
-          renderPane();
-        });
-      }
-      if (effEl) {
-        effEl.addEventListener('change', async (e) => {
-          const res = await apiFetch('/api/config', {
-            method: 'POST',
-            body: JSON.stringify({ [cfgKey]: e.target.value }),
-          });
-          state.config = res.config;
-          showToast(`已切换模型为 ${e.target.value}`);
-        });
-      }
-    }
 
     pane.querySelectorAll('[data-agmem-cfg]').forEach((inp) => {
       inp.addEventListener('change', async (e) => {
@@ -924,10 +1247,7 @@
   }
 
   function isNonTransparentBg(bg) {
-    if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return false;
-    const m = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/.exec(bg);
-    if (m && Number(m[1]) === 0) return false;
-    return true;
+    return parseRgb(bg) !== null;
   }
 
   function dimNativeSidebarActive(sidebarRoot, navBtn) {
@@ -953,6 +1273,7 @@
   }
 
   function hideMemoryPane(dlg) {
+    state.openDropdown = null;
     const navBtn = document.getElementById(NAV_BTN_ID);
     const pane = document.getElementById(PANE_ID);
     if (navBtn) navBtn.classList.remove('ag-mem-active');
@@ -975,6 +1296,7 @@
       pane.id = PANE_ID;
       contentContainer.appendChild(pane);
     }
+    syncThemeSurface(dlg, pane);
     for (const child of [...contentContainer.children]) {
       if (child === pane) continue;
       if (!child.getAttribute('data-agmem-hidden')) {
@@ -1020,7 +1342,6 @@
     btn.textContent = '记忆管理';
     syncNavButtonMetrics(btn, anchor);
 
-    // Match single-item wrapper structure if Antigravity wraps each sidebar button in its own div.
     if (anchor.parentElement && anchor.parentElement.children.length === 1 && anchor.parentElement.parentElement) {
       const wrap = document.createElement('div');
       wrap.id = NAV_WRAP_ID;
@@ -1037,9 +1358,6 @@
       showMemoryPane(dlg, contentContainer, sidebarRoot);
     });
 
-    // Attach capture-phase listener on the ENTIRE dialog so clicking ANY native sidebar tab
-    // (通用 / 应用设置 / 外观 / 快捷键 / 通知 / 模型配置 / 浏览器 / 项目列表 / 会话列表)
-    // immediately restores the native pane before React updates the route/tab.
     if (!boundDialogs.has(dlg)) {
       const onDialogClick = (e) => {
         const pane = document.getElementById(PANE_ID);
@@ -1056,6 +1374,29 @@
     }
   }
 
+  const onDocumentMouseDown = (e) => {
+    if (!state.openDropdown) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest('[data-agmem-dd]')) return;
+    const pane = document.getElementById(PANE_ID);
+    if (pane) snapshotNewModalDraft(pane);
+    state.openDropdown = null;
+    renderPane();
+  };
+
+  const onDocumentKeyDown = (e) => {
+    if (e.key === 'Escape' && state.openDropdown) {
+      e.stopPropagation();
+      const pane = document.getElementById(PANE_ID);
+      if (pane) snapshotNewModalDraft(pane);
+      state.openDropdown = null;
+      renderPane();
+    }
+  };
+
+  document.addEventListener('mousedown', onDocumentMouseDown, true);
+  document.addEventListener('keydown', onDocumentKeyDown, true);
+
   const observer = new MutationObserver(() => {
     try {
       mountIfSettingsOpen();
@@ -1069,6 +1410,8 @@
   window.__AG_MEM_OBSERVER__ = observer;
   window.__AG_MEM_TEARDOWN__ = () => {
     observer.disconnect();
+    document.removeEventListener('mousedown', onDocumentMouseDown, true);
+    document.removeEventListener('keydown', onDocumentKeyDown, true);
     for (const [dlg, handler] of boundDialogs.entries()) {
       hideMemoryPane(dlg);
       dlg.removeEventListener('click', handler, true);
