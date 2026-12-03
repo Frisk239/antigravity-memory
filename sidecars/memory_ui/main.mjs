@@ -10,6 +10,7 @@ import {
   getProjectById,
   listRegisteredProjects,
   readConfig,
+  removeProject,
   saveConfig,
 } from '../../src/config.mjs';
 import {
@@ -145,6 +146,7 @@ export function createMemoryApiServer(options = {}) {
             id: p.id,
             name: p.name,
             workspacePath: p.workspacePath,
+            workspaceExists: p.workspaceExists,
             unassigned: p.unassigned,
             updatedAt: p.updatedAt,
             memoryDir: p.memoryDir,
@@ -307,6 +309,14 @@ export function createMemoryApiServer(options = {}) {
         const limit = Number.parseInt(url.searchParams.get('limit') || '20', 10);
         const lines = readRecentWorkerLogs(project.stateDir, limit);
         return sendJson(res, 200, { projectId: project.id, lines });
+      }
+
+      const projectRootMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+      if (req.method === 'DELETE' && projectRootMatch) {
+        const projectId = decodeURIComponent(projectRootMatch[1]);
+        const deleteFiles = url.searchParams.get('deleteFiles') === '1';
+        const result = removeProject(projectId, { deleteFiles, memoryHome });
+        return sendJson(res, 200, result);
       }
 
       return sendJson(res, 404, { error: 'Not found' });

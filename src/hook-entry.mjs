@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, readConfig, registerProject } from './config.mjs';
+import { appendWorkerLog, atomicWriteJson, readConfig, registerProject } from './config.mjs';
 import { readBoundedMemoryIndex } from './memory-store.mjs';
 import { extractWorkspaceFromEvent, getMemoryHome, resolveProject } from './paths.mjs';
 import { scanCheckpointDelta } from './transcript.mjs';
@@ -39,26 +39,28 @@ function buildInjectPayload(project, indexContent) {
   };
 }
 
-function spawnDetachedExtract(project, sessionId, transcriptPath, memoryHome) {
+function spawnDetachedExtract(project, sessionId, transcriptPath, memoryHome, options = {}) {
   if (!sessionId || !transcriptPath || !fs.existsSync(transcriptPath)) return false;
   try {
+    const args = [
+      WORKER_SCRIPT,
+      '--mode',
+      'extract',
+      '--project-dir',
+      project.projectDir,
+      '--project-name',
+      project.name,
+      '--workspace',
+      project.workspacePath || '',
+      '--session',
+      sessionId,
+      '--transcript',
+      transcriptPath,
+    ];
+    if (options.force) args.push('--force');
     const child = spawn(
       process.execPath,
-      [
-        WORKER_SCRIPT,
-        '--mode',
-        'extract',
-        '--project-dir',
-        project.projectDir,
-        '--project-name',
-        project.name,
-        '--workspace',
-        project.workspacePath || '',
-        '--session',
-        sessionId,
-        '--transcript',
-        transcriptPath,
-      ],
+      args,
       {
         detached: true,
         windowsHide: true,
@@ -132,9 +134,13 @@ export function handleHookEvent(event, options = {}) {
     state[sessionId] = { byteOffset: nextByteOffset, lastCheckpointStep: checkpointStep };
     atomicWriteJson(statePath, state);
     registerProject(project, memoryHome);
-    spawnFn(project, sessionId, transcriptPath, memoryHome);
+    spawnFn(project, sessionId, transcriptPath, memoryHome, { force: true });
 
     const indexContent = readBoundedMemoryIndex(project.memoryDir);
+    appendWorkerLog(
+      project.stateDir,
+      `compact-reinject session=${sessionId} checkpointStep=${checkpointStep} injected=${Boolean(indexContent)}`
+    );
     return buildInjectPayload(project, indexContent);
   }
 

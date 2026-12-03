@@ -140,7 +140,9 @@ export function rebuildMemoryIndex(memoryDir) {
   const lines = ['# MEMORY.md', ''];
   for (const file of files) {
     const hook = (file.description || file.name).replace(/[\r\n]+/g, ' ').trim().slice(0, 180);
-    lines.push(`- [${file.name}](${file.filename}) — ${hook}`);
+    const dateTag = file.updatedAt ? ` (${String(file.updatedAt).slice(0, 10)})` : '';
+    const typeTag = file.type && file.type !== 'index' ? `[${file.type}] ` : '';
+    lines.push(`- ${typeTag}[${file.name}](${file.filename})${dateTag} — ${hook}`);
   }
 
   const formatted = formatMemoryIndexForInjection(lines.join('\n'));

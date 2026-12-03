@@ -51,6 +51,7 @@ test('Sidecar REST API enforces token auth and supports full ZCode-style CRUD + 
     const state = await stateRes.json();
     assert.equal(state.projects.length, 1);
     assert.equal(state.projects[0].name, 'xtc-strategic');
+    assert.equal(state.projects[0].workspaceExists, true);
     assert.equal(state.activeExtractModelId, 'gemini-4-neon-low');
 
     // Update config (model + toggle)
@@ -115,6 +116,15 @@ test('Sidecar REST API enforces token auth and supports full ZCode-style CRUD + 
       headers,
     });
     assert.equal(delRes.status, 200);
+
+    // Delete project & its isolated directory
+    const delProjRes = await fetch(`${base}/api/projects/${pid}?deleteFiles=1`, {
+      method: 'DELETE',
+      headers,
+    });
+    assert.equal(delProjRes.status, 200);
+    const stateAfterDel = await (await fetch(`${base}/api/state`, { headers })).json();
+    assert.equal(stateAfterDel.projects.length, 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmp, { recursive: true, force: true });

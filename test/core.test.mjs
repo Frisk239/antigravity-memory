@@ -9,7 +9,7 @@ import {
   parseAgyStreamResult,
   resolveEffectiveModelId,
 } from '../src/agy-client.mjs';
-import { registerProject, saveConfig } from '../src/config.mjs';
+import { appendWorkerLog, listRegisteredProjects, registerProject, removeProject, saveConfig } from '../src/config.mjs';
 import { handleHookEvent } from '../src/hook-entry.mjs';
 import {
   createHistorySnapshot,
@@ -26,9 +26,9 @@ import {
   resolveProject,
   UNASSIGNED_PROJECT_ID,
 } from '../src/paths.mjs';
-import { buildDreamPrompt } from '../src/prompts.mjs';
+import { buildDreamPrompt, buildExtractionPrompt } from '../src/prompts.mjs';
 import { latestCheckpointStep, parseTranscriptTurns, scanCheckpointDelta } from '../src/transcript.mjs';
-import { acquireLock, releaseLock, runExtraction } from '../src/worker.mjs';
+import { acquireLock, releaseLock, runExtraction, shouldDeferExtraction } from '../src/worker.mjs';
 
 function makeTmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mem-test-'));
@@ -77,7 +77,7 @@ test('memory-store CRUD, MEMORY.md auto-sync, path containment, and snapshot res
     assert.equal(files[1].type, 'feedback');
 
     const indexText = readBoundedMemoryIndex(proj.memoryDir);
-    assert.match(indexText, /\[测试规范\]\(test-policy\.md\)/);
+    assert.match(indexText, /- \[feedback\] \[测试规范\]\(test-policy\.md\) \(\d{4}-\d{2}-\d{2}\)/);
 
     const parsed = parseMemoryDocument(fs.readFileSync(files[1].fullPath, 'utf8'), 'test-policy.md');
     assert.equal(parsed.meta.name, '测试规范');
@@ -301,6 +301,7 @@ test('v1.1.0 upgrades: incremental checkpoint scan, directMemoryWrite guard, coa
       workspacePath: ws,
       sessionId: 'sess-coal',
       transcriptPath: log,
+      force: true,
       memoryHome: home,
     });
     assert.equal(coalRes.status, 'coalesced');
@@ -349,6 +350,155 @@ test('v1.1.0 upgrades: incremental checkpoint scan, directMemoryWrite guard, coa
     assert.ok(dreamPrompt.length < 95_000, `dreamPrompt stayed bounded (${dreamPrompt.length} chars)`);
     assert.match(dreamPrompt, /truncated at 6000 chars/);
     assert.match(dreamPrompt, /omitted to stay within Dream prompt budget/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('v1.2.0 upgrades: merge-safe extraction, smart batching gate, compact-reinject log, log rotation & stale project cleanup', async () => {
+  const tmp = makeTmp();
+  try {
+    const home = path.join(tmp, 'home');
+    const ws = path.join(tmp, 'repo-v12');
+    fs.mkdirSync(ws, { recursive: true });
+    const proj = resolveProject(ws, { memoryHome: home, skipGitAlign: true });
+    registerProject(proj, home);
+
+    // 1. Smart batching gate unit checks
+    assert.equal(
+      shouldDeferExtraction([{ role: 'user', content: '没有 .git 怎么办？', createdAt: new Date().toISOString() }]).defer,
+      true
+    );
+    assert.equal(
+      shouldDeferExtraction([{ role: 'user', content: '记住这个项目测试环境在 99 端口' }]).reason,
+      'explicit-intent'
+    );
+    assert.equal(
+      shouldDeferExtraction([
+        { role: 'user', content: '第一句短问答' },
+        { role: 'user', content: '第二句短问答' },
+      ]).reason,
+      'volume-met'
+    );
+    assert.equal(
+      shouldDeferExtraction([{ role: 'user', content: '一条普通的短问答', createdAt: '2026-01-01T00:00:00Z' }], {
+        nowMs: Date.parse('2026-01-01T00:10:00Z'),
+      }).reason,
+      'age-met'
+    );
+    assert.equal(
+      shouldDeferExtraction([{ role: 'user', content: '一条普通的短问答' }], { force: true }).reason,
+      'forced'
+    );
+
+    // 2. Deferred extraction leaves watermark untouched; next turn batches both + injects existing file body for merge safety
+    upsertMemoryFile(proj.memoryDir, 'env-ref.md', {
+      name: '测试环境',
+      description: '99 测试环境与账号',
+      type: 'reference',
+      body: 'URL: https://mp.cxtc.com:99\nAccount: tester01',
+    });
+
+    const chatLog = path.join(tmp, 'chat.jsonl');
+    fs.writeFileSync(
+      chatLog,
+      JSON.stringify({
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        created_at: new Date().toISOString(),
+        content: '这个工具怎么用？',
+      }) + '\n',
+      'utf8'
+    );
+    let capturedPrompt = '';
+    let calls = 0;
+    const deferred = await runExtraction({
+      projectDir: proj.projectDir,
+      projectName: proj.name,
+      workspacePath: ws,
+      sessionId: 'sess-batch',
+      transcriptPath: chatLog,
+      memoryHome: home,
+      runPrompt: async ({ prompt }) => {
+        calls++;
+        capturedPrompt = prompt;
+        return { ok: true, response: '{"nothingToSave":true}' };
+      },
+      fetchModels: async () => ({ raw: [{ id: 'gemini-4-neon-low', family: 'Gemini 4 Neon', effort: 'Low' }], families: [] }),
+    });
+    assert.equal(deferred.status, 'deferred');
+    assert.equal(calls, 0);
+
+    // Second short turn flushes both turns together AND prompt contains existing file body
+    fs.appendFileSync(
+      chatLog,
+      JSON.stringify({
+        step_index: 2,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        created_at: new Date().toISOString(),
+        content: '再补一句测试地址也加了 97 端口',
+      }) + '\n',
+      'utf8'
+    );
+    const flushed = await runExtraction({
+      projectDir: proj.projectDir,
+      projectName: proj.name,
+      workspacePath: ws,
+      sessionId: 'sess-batch',
+      transcriptPath: chatLog,
+      memoryHome: home,
+      runPrompt: async ({ prompt }) => {
+        calls++;
+        capturedPrompt = prompt;
+        return { ok: true, response: '{"nothingToSave":true}' };
+      },
+      fetchModels: async () => ({ raw: [{ id: 'gemini-4-neon-low', family: 'Gemini 4 Neon', effort: 'Low' }], families: [] }),
+    });
+    assert.equal(flushed.status, 'ok');
+    assert.equal(calls, 1);
+    assert.match(capturedPrompt, /这个工具怎么用/, 'deferred first turn was preserved and batched');
+    assert.match(capturedPrompt, /Account: tester01/, 'existing memory body fed into prompt for merge safety');
+    assert.match(capturedPrompt, /CRITICAL MERGE RULE/);
+
+    // 3. PreInvocation compact-reinject writes worker.log entry & forces extraction
+    fs.appendFileSync(
+      chatLog,
+      JSON.stringify({ step_index: 30, source: 'SYSTEM', type: 'CHECKPOINT', content: '# Compact' }) + '\n',
+      'utf8'
+    );
+    let spawnedOpts = null;
+    handleHookEvent(
+      { hookEventName: 'PreInvocation', workspacePaths: [ws], conversationId: 'sess-batch', transcriptPath: chatLog },
+      {
+        memoryHome: home,
+        spawnExtract: (_p, _s, _t, _h, opts) => {
+          spawnedOpts = opts;
+        },
+      }
+    );
+    assert.equal(spawnedOpts?.force, true);
+    const workerLogText = fs.readFileSync(path.join(proj.stateDir, 'worker.log'), 'utf8');
+    assert.match(workerLogText, /compact-reinject session=sess-batch checkpointStep=30 injected=true/);
+
+    // 4. Worker log auto-rotation trims >128KB down to 200 lines
+    const bigLogDir = path.join(tmp, 'log-rot');
+    fs.mkdirSync(bigLogDir, { recursive: true });
+    const seedLines = Array.from({ length: 1500 }, (_, i) => `[2026-12-03T00:00:00Z] line-${i} ${'a'.repeat(100)}`).join('\n') + '\n';
+    fs.writeFileSync(path.join(bigLogDir, 'worker.log'), seedLines, 'utf8');
+    appendWorkerLog(bigLogDir, 'latest-entry');
+    const rotated = fs.readFileSync(path.join(bigLogDir, 'worker.log'), 'utf8').trim().split(/\r?\n/);
+    assert.equal(rotated.length, 200);
+    assert.match(rotated[rotated.length - 1], /latest-entry/);
+
+    // 5. Stale workspace detection & project removal
+    fs.rmSync(ws, { recursive: true, force: true });
+    const listed = listRegisteredProjects(home);
+    assert.equal(listed[0].workspaceExists, false);
+    removeProject(proj.id, { deleteFiles: true, memoryHome: home });
+    assert.equal(listRegisteredProjects(home).length, 0);
+    assert.equal(fs.existsSync(proj.projectDir), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

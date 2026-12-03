@@ -92,6 +92,7 @@
     newDesc: '',
     newBody: '',
     openDropdown: null,
+    confirmRemoveProject: false,
   };
 
   const boundDialogs = new Map();
@@ -439,6 +440,20 @@
       #${PANE_ID} .ag-mem-log-line.ok { color: #22c55e; }
       #${PANE_ID} .ag-mem-log-line.err { color: #ef4444; }
       #${PANE_ID} .ag-mem-log-line.warn { color: #f59e0b; }
+      #${PANE_ID} .ag-mem-log-line.info { color: #38bdf8; }
+      #${PANE_ID} .ag-mem-log-line.muted { opacity: 0.56; }
+      #${PANE_ID} .ag-mem-warn-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 13px;
+        border-radius: 9px;
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        background: rgba(245, 158, 11, 0.08);
+        font-size: 12px;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -508,6 +523,8 @@
 
   function classifyLogLine(line) {
     if (/\berror\b|\bunparseable\b/i.test(line)) return 'err';
+    if (/\bcompact-reinject\b/i.test(line)) return 'info';
+    if (/\bdeferred\b/i.test(line)) return 'muted';
     if (/\bcoalesced\b|\bskipped\b/i.test(line)) return 'warn';
     if (/\bextract ok\b|\bdream ok\b/i.test(line)) return 'ok';
     return '';
@@ -698,12 +715,16 @@
         (f.description || '').toLowerCase().includes(q)
     );
 
-    const projectDropdownOptions = state.projects.map((p) => ({
-      value: p.id,
-      triggerLabel: `${p.name} (${p.fileCount})`,
-      label: `${p.name} (${p.fileCount})`,
-      desc: p.workspacePath || '未归属工作区会话',
-    }));
+    const projectDropdownOptions = state.projects.map((p) => {
+      const stale = !p.unassigned && p.workspaceExists === false;
+      const baseDesc = p.workspacePath || '未归属工作区会话';
+      return {
+        value: p.id,
+        triggerLabel: `${p.name} (${p.fileCount})${stale ? ' · 目录不存在' : ''}`,
+        label: `${p.name} (${p.fileCount})${stale ? '（目录不存在）' : ''}`,
+        desc: stale ? `${baseDesc} · 本地目录已不存在` : baseDesc,
+      };
+    });
 
     const snapshotDropdownOptions = (state.snapshots || []).map((s) => ({
       value: s.id,
@@ -791,6 +812,25 @@
             <input type="search" class="ag-mem-input" placeholder="搜索记忆文件..." value="${escapeHtml(state.search)}" data-agmem-action="search" />
           </div>
         </div>
+
+        ${
+          currentProject && !currentProject.unassigned && currentProject.workspaceExists === false
+            ? `<div class="ag-mem-warn-banner">
+                <div style="min-width:0;flex:1">
+                  <div style="font-weight:600;color:#f59e0b">本地工作区目录已不存在</div>
+                  <div class="ag-mem-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(currentProject.workspacePath || currentProject.id)}">${escapeHtml(currentProject.workspacePath || currentProject.id)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  ${
+                    state.confirmRemoveProject
+                      ? `<button class="ag-mem-btn" style="height:28px" data-agmem-action="cancel-remove-project">取消</button>
+                         <button class="ag-mem-btn danger" style="height:28px" data-agmem-action="confirm-remove-project">确认彻底删除</button>`
+                      : `<button class="ag-mem-btn danger" style="height:28px" data-agmem-action="ask-remove-project">清理此项目记忆</button>`
+                  }
+                </div>
+              </div>`
+            : ''
+        }
 
         <div class="ag-mem-section-bar">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;flex-wrap:wrap">
@@ -961,6 +1001,7 @@
       if (id === 'project') {
         state.selectedProjectId = val;
         state.activeFile = null;
+        state.confirmRemoveProject = false;
         if (state.selectedProjectId) await loadProjectFiles(state.selectedProjectId);
         renderPane();
         return;
@@ -1141,6 +1182,26 @@
             });
             await loadProjectFiles(state.selectedProjectId);
             showToast(`已恢复快照 ${snapId}`);
+            return;
+          }
+          if (act === 'ask-remove-project') {
+            state.confirmRemoveProject = true;
+            renderPane();
+            return;
+          }
+          if (act === 'cancel-remove-project') {
+            state.confirmRemoveProject = false;
+            renderPane();
+            return;
+          }
+          if (act === 'confirm-remove-project' && state.selectedProjectId) {
+            const targetId = state.selectedProjectId;
+            await apiFetch(`/api/projects/${encodeURIComponent(targetId)}?deleteFiles=1`, { method: 'DELETE' });
+            state.confirmRemoveProject = false;
+            state.selectedProjectId = '';
+            state.activeFile = null;
+            await loadAll(false);
+            showToast('已清理失效项目及其记忆目录');
           }
         } catch (err) {
           state.busy = false;

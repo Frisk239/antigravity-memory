@@ -3,13 +3,37 @@
  * Language is intentionally NOT forced: the model naturally matches the conversation language.
  */
 
+const MAX_EXTRACT_EXISTING_CHARS = 16_000;
+const MAX_EXTRACT_FILE_CHARS = 3_000;
+
 export function buildExtractionPrompt({ projectName, workspacePath, existingFiles, turns, sessionId, todayIso }) {
   const manifestBlock =
     existingFiles.length > 0
       ? existingFiles
-          .map((f) => `- [${f.type}] ${f.filename}: ${f.description || f.name}`)
+          .map((f) => {
+            const dateTag = f.updatedAt ? ` (${String(f.updatedAt).slice(0, 10)})` : '';
+            return `- [${f.type}] ${f.filename}${dateTag}: ${f.description || f.name}`;
+          })
           .join('\n')
       : '(none yet)';
+
+  const contentBlocks = [];
+  let contentChars = 0;
+  for (const f of existingFiles) {
+    if (typeof f.content !== 'string' || !f.content.trim()) continue;
+    const body =
+      f.content.length > MAX_EXTRACT_FILE_CHARS
+        ? `${f.content.slice(0, MAX_EXTRACT_FILE_CHARS)}\n...(truncated at ${MAX_EXTRACT_FILE_CHARS} chars)`
+        : f.content.trim();
+    const block = `#### ${f.filename}\n\`\`\`markdown\n${body}\n\`\`\``;
+    if (contentChars + block.length > MAX_EXTRACT_EXISTING_CHARS && contentBlocks.length > 0) break;
+    contentBlocks.push(block);
+    contentChars += block.length;
+  }
+  const existingContentsSection =
+    contentBlocks.length > 0
+      ? `\n### Existing File Contents (preserve uncontradicted facts when updating!)\n${contentBlocks.join('\n\n')}\n`
+      : '';
 
   const conversationBlock = turns
     .map((t) => `[step ${t.stepIndex}] ${t.role.toUpperCase()}:\n${t.content}`)
@@ -33,11 +57,14 @@ Your job is to inspect ONLY the new conversation turns below and decide whether 
 
 ## Existing Memory Files in This Project
 ${manifestBlock}
-
-Check this list carefully before writing: prefer updating an existing filename rather than creating near-duplicates.
-Write naturally in the same language as the conversation (keep code identifiers, paths, and commands exact).
-For each saved entry body, include concise facts plus **Why:** and **How to apply:** when helpful.
-Convert any relative dates ("yesterday", "today", "next week") into absolute dates using ${todayIso}.
+${existingContentsSection}
+Check this list carefully before writing:
+- Prefer updating an existing filename rather than creating near-duplicates.
+- **CRITICAL MERGE RULE**: When updating (\`upsert\`) an existing filename, MERGE the new facts into its existing content above — NEVER drop uncontradicted facts, URLs, accounts, rules, or pitfalls from the existing file.
+- If the user explicitly asks to remember something, save it immediately as whichever type fits best. If they explicitly ask to forget/remove something, issue a \`delete\` operation for the matching entry.
+- Write naturally in the same language as the conversation (keep code identifiers, paths, and commands exact).
+- For each saved entry body, include concise facts plus **Why:** and **How to apply:** when helpful.
+- Convert any relative dates ("yesterday", "today", "next week") into absolute dates using ${todayIso}.
 
 ## New Conversation Turns
 ${conversationBlock}

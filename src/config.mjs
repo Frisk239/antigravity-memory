@@ -28,6 +28,29 @@ export function atomicWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
+const WORKER_LOG_MAX_BYTES = 128 * 1024;
+const WORKER_LOG_KEEP_LINES = 200;
+
+/**
+ * Append a timestamped line to `<stateDir>/worker.log` with automatic size rotation
+ * (>128KB trims down to the latest 200 lines).
+ */
+export function appendWorkerLog(stateDir, line) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    const logPath = path.join(stateDir, 'worker.log');
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+    const stat = fs.statSync(logPath);
+    if (stat.size > WORKER_LOG_MAX_BYTES) {
+      const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+      const kept = lines.slice(-WORKER_LOG_KEEP_LINES).join('\n') + '\n';
+      atomicWriteText(logPath, kept);
+    }
+  } catch {
+    // Ignore log errors.
+  }
+}
+
 export function atomicWriteText(filePath, text) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -120,11 +143,14 @@ export function listRegisteredProjects(memoryHome = getMemoryHome()) {
   for (const [id, meta] of Object.entries(reg.projects)) {
     const projectDir = path.join(projectsRoot, id);
     if (!fs.existsSync(projectDir)) continue;
+    const workspacePath = meta.workspacePath || '';
+    const unassigned = Boolean(meta.unassigned || id === '_unassigned');
     byId.set(id, {
       id,
       name: meta.name || id,
-      workspacePath: meta.workspacePath || '',
-      unassigned: Boolean(meta.unassigned || id === '_unassigned'),
+      workspacePath,
+      workspaceExists: unassigned ? true : Boolean(workspacePath && fs.existsSync(workspacePath)),
+      unassigned,
       updatedAt: meta.updatedAt || '',
       projectDir,
       memoryDir: path.join(projectDir, 'memory'),
@@ -138,11 +164,13 @@ export function listRegisteredProjects(memoryHome = getMemoryHome()) {
       if (!dirent.isDirectory()) continue;
       if (byId.has(dirent.name)) continue;
       const projectDir = path.join(projectsRoot, dirent.name);
+      const unassigned = dirent.name === '_unassigned';
       byId.set(dirent.name, {
         id: dirent.name,
-        name: dirent.name === '_unassigned' ? '未归属项目' : dirent.name.replace(/-[0-9a-f]{16}$/, ''),
+        name: unassigned ? '未归属项目' : dirent.name.replace(/-[0-9a-f]{16}$/, ''),
         workspacePath: '',
-        unassigned: dirent.name === '_unassigned',
+        workspaceExists: unassigned,
+        unassigned,
         updatedAt: '',
         projectDir,
         memoryDir: path.join(projectDir, 'memory'),
@@ -167,4 +195,30 @@ export function getProjectById(projectId, memoryHome = getMemoryHome()) {
   if (found) return found;
   if (projectId === '_unassigned') return resolveProject('', { memoryHome });
   return null;
+}
+
+/**
+ * Remove a project from `registry.json` and optionally delete its isolated memory directory.
+ */
+export function removeProject(projectId, { deleteFiles = false, memoryHome = getMemoryHome() } = {}) {
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId || cleanId.includes('/') || cleanId.includes('\\') || cleanId.includes('..')) {
+    throw new Error(`Invalid project id: ${projectId}`);
+  }
+  const reg = readRegistry(memoryHome);
+  if (reg.projects && cleanId in reg.projects) {
+    delete reg.projects[cleanId];
+    atomicWriteJson(getRegistryPath(memoryHome), reg);
+  }
+  if (deleteFiles) {
+    const projectsRoot = path.resolve(memoryHome, 'projects');
+    const targetDir = path.resolve(projectsRoot, cleanId);
+    if (path.dirname(targetDir) !== projectsRoot) {
+      throw new Error(`Project path escapes root: ${cleanId}`);
+    }
+    if (fs.existsSync(targetDir)) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  }
+  return { ok: true, id: cleanId, deletedFiles: Boolean(deleteFiles) };
 }
