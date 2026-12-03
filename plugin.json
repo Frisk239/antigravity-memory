@@ -1,7 +1,7 @@
 {
   "name": "agent-memory",
   "displayName": "Antigravity Memory",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "logo": "assets/logo.svg",
   "description": "Per-project Markdown long-term memory with background Extraction, 4-phase Auto-Dream consolidation, and native Settings UI.",
   "license": "MIT",
