@@ -154,15 +154,32 @@
         display: none;
         flex-direction: column;
         gap: 16px;
-        padding: 26px 32px 38px;
+        padding: 26px 32px 44px;
         width: 100%;
         max-width: 760px;
+        height: 100%;
+        max-height: 100%;
+        min-height: 0;
+        flex: 1 1 auto;
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
         box-sizing: border-box;
         color: var(--foreground, inherit);
         color-scheme: inherit;
         font-family: inherit;
       }
+      #${PANE_ID}::-webkit-scrollbar { width: 7px; }
+      #${PANE_ID}::-webkit-scrollbar-track { background: transparent; }
+      #${PANE_ID}::-webkit-scrollbar-thumb {
+        background: rgba(128, 128, 128, 0.32);
+        border-radius: 999px;
+      }
+      #${PANE_ID}::-webkit-scrollbar-thumb:hover {
+        background: rgba(128, 128, 128, 0.5);
+      }
       #${PANE_ID}.ag-mem-visible { display: flex; }
+      #${PANE_ID} > * { flex-shrink: 0; }
       #${PANE_ID} .ag-mem-header {
         display: flex;
         flex-direction: column;
@@ -681,8 +698,8 @@
         const rect = el.getBoundingClientRect();
         if (rect.top < 0 || rect.top > 90 || rect.height === 0 || rect.height > 48 || rect.left < 120) continue;
         const text = (el.textContent || '').trim();
-        if (!text || text.length > 220 || !text.includes(' / ')) continue;
-        const prefix = text.split(' / ')[0].trim();
+        if (!text || text.length > 220 || !text.includes('/')) continue;
+        const prefix = text.split(/\s*\/\s*/)[0].trim();
         if (prefix) pushHint(prefix);
         if (hints.length >= 4) break;
       }
@@ -1165,7 +1182,8 @@
             return;
           }
           if (act === 'open-folder' && state.selectedProjectId) {
-            await apiFetch(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/open-folder`, { method: 'POST' });
+            const res = await apiFetch(`/api/projects/${encodeURIComponent(state.selectedProjectId)}/open-folder`, { method: 'POST' });
+            showToast(`已打开目录：${res.memoryDir || ''}`);
             return;
           }
           if (act === 'new-file') {

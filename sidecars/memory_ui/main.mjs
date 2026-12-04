@@ -52,15 +52,22 @@ function readJsonSafe(filePath, fallback) {
 }
 
 function openFolderInOs(dirPath) {
-  fs.mkdirSync(dirPath, { recursive: true });
-  const cmd =
-    process.platform === 'win32'
-      ? 'explorer.exe'
-      : process.platform === 'darwin'
-        ? 'open'
-        : 'xdg-open';
-  const child = spawn(cmd, [dirPath], { detached: true, windowsHide: true, stdio: 'ignore' });
+  const resolved = path.resolve(dirPath);
+  fs.mkdirSync(resolved, { recursive: true });
+  if (process.platform === 'win32') {
+    const explorer = path.join(process.env.WINDIR || 'C:\\Windows', 'explorer.exe');
+    const child = spawn(explorer, [resolved], {
+      detached: true,
+      windowsHide: false,
+      stdio: 'ignore',
+    });
+    child.unref();
+    return resolved;
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [resolved], { detached: true, stdio: 'ignore' });
   child.unref();
+  return resolved;
 }
 
 function readBody(req, maxBytes = 2 * 1024 * 1024) {
