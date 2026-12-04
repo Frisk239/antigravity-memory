@@ -93,6 +93,7 @@
     newBody: '',
     openDropdown: null,
     confirmRemoveProject: false,
+    userPickedProject: false,
   };
 
   const boundDialogs = new Map();
@@ -660,6 +661,64 @@
     }
   }
 
+  function normalizeWorkspaceText(s) {
+    return String(s || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+
+  function detectActiveWorkspaceHints() {
+    const hints = [];
+    const pushHint = (raw) => {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned || cleaned.length > 260) return;
+      if (!hints.includes(cleaned)) hints.push(cleaned);
+    };
+
+    // 1. Inspect Antigravity's top breadcrumb / header bar (e.g. "xtc-strategic / 单位处理功能测试" or "c:\Users\...\ / ...")
+    try {
+      const topCandidates = document.querySelectorAll('header, [role="banner"], nav, div, span');
+      for (const el of topCandidates) {
+        if (el.closest('[role="dialog"]')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.top < 0 || rect.top > 90 || rect.height === 0 || rect.height > 48 || rect.left < 120) continue;
+        const text = (el.textContent || '').trim();
+        if (!text || text.length > 220 || !text.includes(' / ')) continue;
+        const prefix = text.split(' / ')[0].trim();
+        if (prefix) pushHint(prefix);
+        if (hints.length >= 4) break;
+      }
+    } catch {
+      // Ignore DOM scan errors.
+    }
+
+    // 2. Fallback to document.title segments
+    if (document.title) {
+      for (const seg of document.title.split(/\s+[—–-]\s+|\s+\/\s+/)) {
+        pushHint(seg);
+      }
+    }
+    return hints;
+  }
+
+  function matchProjectFromActiveWorkspace(projects) {
+    if (!Array.isArray(projects) || projects.length === 0) return '';
+    const hints = detectActiveWorkspaceHints();
+    if (hints.length === 0) return '';
+
+    const normHints = hints.map(normalizeWorkspaceText).filter(Boolean);
+    // Pass 1: exact normalized workspacePath match
+    for (const h of normHints) {
+      const exactPath = projects.find((p) => p.workspacePath && normalizeWorkspaceText(p.workspacePath) === h);
+      if (exactPath) return exactPath.id;
+    }
+    // Pass 2: exact project name match (case-insensitive)
+    for (const h of normHints) {
+      const base = h.split('/').pop() || h;
+      const exactName = projects.find((p) => normalizeWorkspaceText(p.name) === h || normalizeWorkspaceText(p.name) === base);
+      if (exactName) return exactName.id;
+    }
+    return '';
+  }
+
   async function loadAll(refreshModels = false) {
     state.busy = true;
     renderPane();
@@ -672,7 +731,10 @@
       state.models = data.models || { raw: [], families: [] };
       state.activeExtractModelId = data.activeExtractModelId || '';
       state.activeDreamModelId = data.activeDreamModelId || '';
-      if (!state.selectedProjectId || !state.projects.some((p) => p.id === state.selectedProjectId)) {
+      const matchedActiveId = !state.userPickedProject ? matchProjectFromActiveWorkspace(state.projects) : '';
+      if (matchedActiveId) {
+        state.selectedProjectId = matchedActiveId;
+      } else if (!state.selectedProjectId || !state.projects.some((p) => p.id === state.selectedProjectId)) {
         state.selectedProjectId = state.projects[0]?.id || '';
       }
       if (state.selectedProjectId) {
@@ -1000,6 +1062,7 @@
       }
       if (id === 'project') {
         state.selectedProjectId = val;
+        state.userPickedProject = true;
         state.activeFile = null;
         state.confirmRemoveProject = false;
         if (state.selectedProjectId) await loadProjectFiles(state.selectedProjectId);
@@ -1335,6 +1398,7 @@
 
   function hideMemoryPane(dlg) {
     state.openDropdown = null;
+    state.userPickedProject = false;
     const navBtn = document.getElementById(NAV_BTN_ID);
     const pane = document.getElementById(PANE_ID);
     if (navBtn) navBtn.classList.remove('ag-mem-active');

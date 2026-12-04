@@ -9,8 +9,10 @@ import {
 export const MEMORY_TYPES = Object.freeze(['user', 'feedback', 'project', 'reference']);
 export const MEMORY_INDEX_LINE_LIMIT = 200;
 export const MEMORY_INDEX_CHAR_LIMIT = 25_000;
+const OMITTED_LINE_PREVIEW_MAX_CHARS = 80;
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+const TOP_LEVEL_HTML_COMMENT_RE = /^[ \t]*<!--[\s\S]*?-->[ \t]*(?:\r?\n)?/gm;
 
 /**
  * Parse YAML-like flat frontmatter used by ZCode / Antigravity Memory Entries.
@@ -164,13 +166,34 @@ export function readBoundedMemoryIndex(memoryDir) {
   }
 }
 
+function stripTopLevelHtmlComments(text) {
+  if (!text.includes('<!--')) return text;
+  // Preserve comments inside fenced code blocks (``` or ~~~)
+  const parts = text.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(TOP_LEVEL_HTML_COMMENT_RE, '')))
+    .join('');
+}
+
+function previewOmittedLine(line) {
+  const s = String(line || '').trim();
+  if (s.length <= OMITTED_LINE_PREVIEW_MAX_CHARS) return s;
+  const prefix = s.slice(0, OMITTED_LINE_PREVIEW_MAX_CHARS - 1);
+  const wordBoundary = prefix.search(/\s\S*$/);
+  const words = wordBoundary < 0 ? '' : prefix.slice(0, wordBoundary).trimEnd();
+  return `${words.length > OMITTED_LINE_PREVIEW_MAX_CHARS / 2 ? words : prefix.trimEnd()}…`;
+}
+
 export function formatMemoryIndexForInjection(content) {
-  const trimmed = String(content || '').replace(FRONTMATTER_RE, '').trim();
+  const stripped = stripTopLevelHtmlComments(String(content || '').replace(FRONTMATTER_RE, ''));
+  const trimmed = stripped.trim();
   if (!trimmed || trimmed === '# MEMORY.md') return '';
 
   const lines = trimmed.split(/\r?\n/);
-  const lineTruncated = lines.length > MEMORY_INDEX_LINE_LIMIT;
-  const charTruncated = trimmed.length > MEMORY_INDEX_CHAR_LIMIT;
+  const lineCount = lines.length;
+  const charCount = trimmed.length;
+  const lineTruncated = lineCount > MEMORY_INDEX_LINE_LIMIT;
+  const charTruncated = charCount > MEMORY_INDEX_CHAR_LIMIT;
   if (!lineTruncated && !charTruncated) return trimmed;
 
   let truncated = lineTruncated ? lines.slice(0, MEMORY_INDEX_LINE_LIMIT).join('\n') : trimmed;
@@ -178,7 +201,19 @@ export function formatMemoryIndexForInjection(content) {
     const cut = truncated.lastIndexOf('\n', MEMORY_INDEX_CHAR_LIMIT);
     truncated = truncated.slice(0, cut > 0 ? cut : MEMORY_INDEX_CHAR_LIMIT);
   }
-  return `${truncated}\n\n> WARNING: MEMORY.md exceeded the 200-line / 25KB cap and was truncated. Run Dream consolidation to prune stale entries.`;
+
+  const retainedLines = trimmed[truncated.length] === '\n' || trimmed[truncated.length] === '\r'
+    ? truncated.split(/\r?\n/).length
+    : 0;
+  const remainder = trimmed.slice(truncated.length).replace(/^\r?\n/, '');
+  const omittedFirstLine = remainder.split(/\r?\n/, 1)[0] || '';
+  const preview = previewOmittedLine(omittedFirstLine);
+  const detail =
+    retainedLines === 0
+      ? `truncated after ${truncated.length} chars of line 1`
+      : `${lineCount - retainedLines} of ${lineCount} lines were cut off, starting at line ${retainedLines + 1}${preview ? ` ("${preview}")` : ''}`;
+
+  return `${truncated}\n\n> WARNING: MEMORY.md exceeded the 200-line / 25KB cap (${detail}). Run Dream consolidation to prune stale entries.`;
 }
 
 /**

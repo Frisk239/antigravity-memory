@@ -14,6 +14,7 @@ import { handleHookEvent } from '../src/hook-entry.mjs';
 import {
   createHistorySnapshot,
   deleteMemoryFile,
+  formatMemoryIndexForInjection,
   listHistorySnapshots,
   listMemoryFiles,
   parseMemoryDocument,
@@ -155,13 +156,15 @@ test('hooks strictly isolate projects, re-inject once after /compact checkpoint,
       body: 'Details A',
     });
 
-    // SessionStart in Project A sees Project A memory
+    // SessionStart in Project A sees Project A memory + ZCode active-recall rules
     const startA = handleHookEvent(
       { hookEventName: 'SessionStart', workspacePaths: [wsA], conversationId: 's1' },
       { memoryHome: home }
     );
     assert.ok(startA.injectSteps);
     assert.match(startA.injectSteps[0].systemMessage.systemMessage, /Only In Project A/);
+    assert.match(startA.injectSteps[0].systemMessage.systemMessage, /Read before acting when relevant/);
+    assert.match(startA.injectSteps[0].systemMessage.systemMessage, /Verify against current reality/);
 
     // SessionStart in Project B sees NOTHING from Project A
     const startB = handleHookEvent(
@@ -499,6 +502,17 @@ test('v1.2.0 upgrades: merge-safe extraction, smart batching gate, compact-reinj
     removeProject(proj.id, { deleteFiles: true, memoryHome: home });
     assert.equal(listRegisteredProjects(home).length, 0);
     assert.equal(fs.existsSync(proj.projectDir), false);
+
+    // 6. ZCode index-content HTML comment stripping & exact truncation preview
+    const withComment = '<!-- internal comment -->\n# MEMORY.md\n\n- [project] [Keep](a.md) — ok\n```md\n<!-- keep inside code -->\n```';
+    const cleanedIdx = formatMemoryIndexForInjection(withComment);
+    assert.doesNotMatch(cleanedIdx, /internal comment/);
+    assert.match(cleanedIdx, /keep inside code/);
+
+    const hugeIdxLines = ['# MEMORY.md', ...Array.from({ length: 205 }, (_, i) => `- [project] [Item ${i + 1}](m${i + 1}.md) — detail ${i + 1}`)];
+    const truncIdx = formatMemoryIndexForInjection(hugeIdxLines.join('\n'));
+    assert.match(truncIdx, /6 of 206 lines were cut off, starting at line 201/);
+    assert.match(truncIdx, /Item 200/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

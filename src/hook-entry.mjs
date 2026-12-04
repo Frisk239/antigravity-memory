@@ -23,7 +23,11 @@ function buildInjectPayload(project, indexContent) {
   const header = [
     `# Project Memory (${project.name})`,
     `Memory directory: \`${project.memoryDir}\``,
-    'Use `read_file` directly on any linked `.md` file in this directory when you need full details.',
+    '',
+    'These are persistent project memories saved across sessions. Follow these rules:',
+    '- **Read before acting when relevant**: This index only lists titles and one-line hooks. Whenever the current task matches a `[project]` / `[reference]` entry or touches an applicable `[feedback]` / `[user]` rule, call `read_file` on `<memoryDir>/<file.md>` to read the full details before acting. Skip unrelated entries.',
+    '- **Verify against current reality**: Memories are point-in-time snapshots (dated in parentheses). Before relying on a remembered path, config, or behavior, verify it against the current workspace or environment.',
+    '- **Direct remember/forget**: If the user explicitly asks to remember or forget something right now, you may edit/create the relevant `.md` file directly in `<memoryDir>` (background extraction skips duplicate work automatically).',
     '',
     indexContent,
   ].join('\n');
